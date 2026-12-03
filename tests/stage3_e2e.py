@@ -87,7 +87,9 @@ with sync_playwright() as p:
     check('Start H1 at the horn' in mike.inner_text('.role-panel'), 'Mike’s phone: Start H1 (Clock)')
     check(kelly.locator('.role-panel').count() == 0, 'Kelly’s phone: no Stats panel before the period starts')
     check(wait_for(lambda: 'Mike’s Clock phone starts H1' in host.inner_text('#view')), 'host: Mike’s Clock phone starts H1 (no Start button here)')
+    host.click('button[aria-label="More"]'); host.click('.sheet button:has-text("Who’s here")')
     check(wait_for(lambda: 'Mike' in host.inner_text('.here-line') and 'Kelly' in host.inner_text('.here-line')), 'host: Who’s here lists Kelly and Mike')
+    host.click('.sheet-close')
     if SHOTS: host.screenshot(path=os.path.join(SHOTS, 's3_host_pre.png')); mike.screenshot(path=os.path.join(SHOTS, 's3_mike_pre.png'))
 
     # ---- Mike starts H1: the host puts the planned lineup on the field everywhere

@@ -4,6 +4,7 @@
 //   #/view                          seasons/tournaments shared with this phone
 //   #/view/s/{room}                 its games (by date): Enter game / Report
 //   #/view/g/{room}/{gameId}        live dashboard for one game
+//   #/view/p/{room}/{gameId}        before the game: planned lineups and roster
 //   #/view/r/{gameId}/{tab}         game report
 //   #/view/t/{tournamentId}/{tab}   season/tournament report
 // A coach can enter a game only if the host gave them a role for that game.
@@ -150,8 +151,8 @@ function seasonBody(rec, t) {
     const roles = myRoles(rec, g);
     const started = g.status !== 'planned' && (t.eventsByGame[g.id] || []).length > 0;
     const sc = started ? computeStats(t.eventsByGame[g.id]).score : null;
-    const button = !started ? null
-      : !allowed ? h('span.small.muted', 'No access')
+    const button = !allowed ? h('span.small.muted', 'No role: ask the host')
+      : !started ? h('a.btn.tile-btn', { href: `#/view/p/${rec.room}/${g.id}` }, 'Preview')
         : g.status === 'final' ? h('a.btn.tile-btn', { href: VIEW_SOURCE.gameHref(g.id) }, 'Report')
           : h('a.btn.primary.tile-btn', { href: `#/view/g/${rec.room}/${g.id}` }, 'Enter game');
     return h('div.list-item.game-row', { class: g.status === 'live' ? 'is-live' : '' },
@@ -165,8 +166,70 @@ function seasonBody(rec, t) {
     statusLine(live),
     games.length ? h('div.list', games.map(tile)) : h('div.card.empty', 'No games yet.'),
     h('a.btn.block', { href: VIEW_SOURCE.tournamentHref(t.data.tournament.id), style: { marginTop: '12px' } }, `${t.data.tournament.kind === 'season' ? 'Season' : 'Tournament'} report`),
-    h('p.small.muted', 'Games are listed by date. Enter game opens the live view for games that have started and that you have a role in.'),
+    h('p.small.muted', 'Games are listed by date. Preview shows the roster and planned lineups; Enter game opens a game in progress. Both need a role from the host.'),
   );
+}
+
+// ---------------------------------------------------------------- preview (before the game)
+
+async function previewPage(room, gameId, team) {
+  const rec = await getRoom(room);
+  if (!rec) { setHeader({ title: 'Preview', back: '#/view' }); return h('div.card.empty', 'This isn’t on this phone. Scan the host’s QR code to join.'); }
+  themeFor(rec, team);
+  const root = h('div.viewer');
+  live = { room, root, team, conn: 'connecting', kind: 'preview', key: '' };
+  setHeader({ title: 'Preview', back: `#/view/s/${room}` });
+  const me = live;
+  const draw = async () => {
+    if (live !== me) return;
+    const cur = await getRoom(room);
+    const t = cur?.tournamentId ? await tournamentData(cur.tournamentId) : null;
+    if (live !== me) return;
+    me.rec = cur;
+    me.updaters = [];
+    const game = t?.data.games.find((g) => g.id === gameId);
+    if (game) setHeader({ title: gameLabel(game, game.viewIndex), back: `#/view/s/${room}` });
+    clear(root).append(previewBody(cur, t, game));
+    for (const u of me.updaters) u();
+  };
+  await draw();
+  me.sub = follow(room, { onChange: draw, onState: (s) => { if (live === me) { me.conn = s; for (const u of me.updaters || []) u(); } } });
+  me.timer = setInterval(() => { for (const u of me.updaters || []) u(); }, 1000);
+  me.onVisible = () => { if (document.visibilityState === 'visible' && live === me) me.sub.kick(); };
+  document.addEventListener('visibilitychange', me.onVisible);
+  return root;
+}
+
+function previewBody(rec, t, game) {
+  if (!game) return h('div', statusLine(live), h('div.card.empty', 'Waiting for the host’s phone…'));
+  if (!canEnter(rec, game)) return h('div.card.empty', 'The host coach hasn’t given you a role for this game.');
+  const { tournament, players, lineups } = t.data;
+  const fs = tournament.formatSettings;
+  const lookup = makeRosterLookup(t.data);
+  const byId = new Map(players.map((p) => [p.id, p]));
+  const who = (id) => (byId.has(id) ? `${jersey(byId.get(id))} ${displayName(byId.get(id))}` : 'open');
+  const periods = Array.from({ length: fs.periods }, (_, i) => i + 1);
+  const started = game.status !== 'planned' && (t.eventsByGame[game.id] || []).length > 0;
+  const clockRole = myRoles(rec, game).includes('Clock');
+  return h('div',
+    statusLine(live),
+    started || clockRole ? h('a.btn.primary.block', { href: `#/view/g/${rec.room}/${game.id}` }, started ? 'Enter game' : 'Open game screen (you run the clock)') : null,
+    periods.map((p) => {
+      const l = lineups[`${game.id}:${p}`];
+      const planned = l && (l.goalieId || Object.keys(l.slots || {}).length);
+      const slots = slotsFor(tournament.format, tournament.format === 'sixes' ? '3-2' : 'field', fs.playersOnField);
+      return h('div',
+        h('h3.section-title', `${periodShort(tournament, p)} starting lineup`),
+        planned ? h('div.preview', [...slots, 'G'].map((x) => h('div.preview-row', h('b', x === 'G' ? 'Goalie' : x), h('span', who(x === 'G' ? l.goalieId : l.slots?.[x])))))
+          : h('div.card.empty', 'No lineup planned yet.'));
+    }),
+    h('h3.section-title', 'Roster'),
+    h('div.list', players.map((p) => h('div.list-item',
+      h('div.grow', h('div.pname', `${jersey(p)} ${displayName(p)}`)),
+      h('span.small.muted', lookup.isAvailable(game.id, p.id)
+        ? periods.map((n) => `${periodShort(tournament, n)} ${lookup.posOf(game.id, p.id, n)}`).join(' · ')
+        : 'Out')))),
+    h('p.small.muted', 'View only. The host coach sets lineups and positions.'));
 }
 
 // ---------------------------------------------------------------- dashboard
@@ -280,7 +343,9 @@ function structureKey(s) {
 const periodLabel = (p) => periodShort(live.data.data.tournament, p);
 
 function statusLine(me) {
-  const el = h('div.view-status.small');
+  const text = h('span');
+  const el = h('div.view-status.small', text,
+    me.gameId ? h('button.here-link', { type: 'button', onclick: hereSheet }, 'Who’s here') : null);
   const update = () => {
     const last = me.rec?.lastAt || me.rec?.lastSeenAt;
     const ago = last ? Math.max(0, Math.round((Date.now() - last) / 1000)) : null;
@@ -289,7 +354,7 @@ function statusLine(me) {
     const who = [me.rec?.coach?.name, me.game ? (roles.length ? roles.join(' + ') : 'Viewer') : null].filter(Boolean).join(' · ');
     const prefix = who ? `${who} · ` : '';
     el.className = `view-status small ${me.conn}`;
-    el.textContent = me.conn === 'live' ? `${prefix}● Live${when ? ` · last update ${when}` : ''}`
+    text.textContent = me.conn === 'live' ? `${prefix}● Live${when ? ` · last update ${when}` : ''}`
       : me.conn === 'denied' ? `${prefix}No longer shared`
         : me.conn === 'connecting' ? `${prefix}Connecting…`
           : `${prefix}⚠ No signal — showing what arrived${when ? ` ${when}` : ''}`;
@@ -299,17 +364,25 @@ function statusLine(me) {
   return el;
 }
 
+function hereSheet() {
+  const me = live;
+  if (!me) return;
+  const marks = byCoach(me.here || []);
+  const others = roomCoaches(me.rec).filter((c) => c.id !== me.rec?.coach?.id && marks[c.id]);
+  sheet('Who’s here', () => [
+    others.length ? h('div.here-line', others.map((c) => {
+      const roles = ['Stats', 'Clock'].filter((r) => me.roles?.holders[r] === c.id);
+      return h(`span.here-chip${marks[c.id].here ? '.on' : ''}`, `${marks[c.id].here ? '● ' : '○ '}${c.name}${marks[c.id].host ? ' (host)' : ''}${roles.length ? ` (${roles.join(' + ')})` : ''}`);
+    })) : h('p.muted.center', 'No other coaches are connected.'),
+    h('p.small.muted.center', '● connected now · ○ not seen in the last minute'),
+  ]);
+}
+
 function roleNote() {
   const me = live;
   const rs = me.roles;
   const coachName = (id) => roomCoaches(me.rec).find((c) => c.id === id)?.name || 'another coach';
-  const marks = byCoach(me.here || []);
-  const others = roomCoaches(me.rec).filter((c) => c.id !== me.rec?.coach?.id && marks[c.id]);
   return h('div.roles-line',
-    others.length ? h('div.here-line.small', h('span.muted', 'Here: '), others.map((c) => {
-      const roles = ['Stats', 'Clock'].filter((r) => rs?.holders[r] === c.id);
-      return h(`span.here-chip${marks[c.id].here ? '.on' : ''}`, `${marks[c.id].here ? '● ' : '○ '}${c.name}${marks[c.id].host ? ' (host)' : ''}${roles.length ? ` (${roles.join(' + ')})` : ''}`);
-    })) : null,
     (rs?.movedAway || []).map((r) => h('div.banner.warn.role-banner', h('span', `${r} moved to ${coachName(rs.holders[r])}. This phone stopped recording ${r === 'Stats' ? 'stats' : 'the clock'}.`))));
 }
 
@@ -683,6 +756,7 @@ export async function render({ params, team }) {
   const [kind, id, sub] = params;
   if (kind === 's' && id) return seasonPage(id, team);
   if (kind === 'g' && id && sub) return dashboard(id, sub, team);
+  if (kind === 'p' && id && sub) return previewPage(id, sub, team);
   if (kind === 'r' && id) {
     themeFor((await getRooms()).find((r) => r.games?.[id]), team);
     return gameView(id, sub, VIEW_SOURCE);

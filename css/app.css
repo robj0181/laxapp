@@ -644,3 +644,5 @@ td.amber { color: var(--warn); font-weight: 700; }
 .pick-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
 .shot-wide { width: 100%; }
 .view-clock.tappable { cursor: pointer; }
+
+.here-link { background: none; border: 0; margin-left: 8px; padding: 0 4px; font: inherit; color: inherit; text-decoration: underline; cursor: pointer; }

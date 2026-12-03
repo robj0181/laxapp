@@ -181,10 +181,9 @@ async function giveBack(role, to) {
   toast(`${role} handed back to ${coachName(to)}.`);
 }
 
-/** Who's here, and role banners (take over / give back). */
-function rolesLine() {
+/** Who's here, in a pop-up (opened from the ⋯ menu so it takes no room on the game screen). */
+function hereSheet() {
   const c = ctx;
-  if (!c.shared) return null;
   const rs = roleState();
   const marks = {};
   for (const m of c.presence || []) if (m.coachId && (!marks[m.coachId] || marks[m.coachId].at < m.at)) marks[m.coachId] = m;
@@ -193,14 +192,25 @@ function rolesLine() {
     const roles = ['Stats', 'Clock'].filter((r) => rs.holders[r] === x.id);
     return h(`span.here-chip${marks[x.id]?.here ? '.on' : ''}`, `${marks[x.id]?.here ? '● ' : '○ '}${x.name}${roles.length ? ` (${roles.join(' + ')})` : ''}`);
   };
-  return h('div.roles-line',
-    coaches.length ? h('div.here-line.small', h('span.muted', 'Here: '), coaches.map(label)) : null,
-    Object.entries(rs.takeover).map(([r, who]) => h('div.banner.warn.role-banner',
+  return sheet('Who’s here', () => [
+    coaches.length ? h('div.here-line', coaches.map(label)) : h('p.muted.center', 'No other coaches have joined yet.'),
+    h('p.small.muted.center', '● connected now · ○ not seen in the last minute'),
+  ]);
+}
+
+/** Role banners (take over / give back). */
+function rolesLine() {
+  if (!ctx.shared) return null;
+  const rs = roleState();
+  const banners = [
+    ...Object.entries(rs.takeover).map(([r, who]) => h('div.banner.warn.role-banner',
       h('span', `${coachName(who)}’s ${r} phone hasn’t been seen for a minute.`),
       h('button.btn.primary', { type: 'button', onclick: () => takeOver(r) }, `Take over ${r}`))),
-    Object.entries(rs.byMe).map(([r, to]) => h('div.banner.role-banner',
+    ...Object.entries(rs.byMe).map(([r, to]) => h('div.banner.role-banner',
       h('span', `You took over ${r} from ${coachName(to)}.`),
-      h('button.btn', { type: 'button', onclick: () => giveBack(r, to) }, 'Give it back'))));
+      h('button.btn', { type: 'button', onclick: () => giveBack(r, to) }, 'Give it back'))),
+  ];
+  return banners.length ? h('div.roles-line', banners) : null;
 }
 
 // ---------------------------------------------------------------- tick
@@ -1167,6 +1177,7 @@ async function menu() {
     h('button.btn.block', { type: 'button', onclick: () => close('log') }, 'Event log (edit or delete subs, goals, plays)'),
     h('button.btn.block', { type: 'button', onclick: () => close('plays') }, c.keyPlaysHidden ? 'Show key-play buttons' : 'Hide key-play buttons'),
     s.clock.phase === 'live' ? h('button.btn.block', { type: 'button', onclick: () => close('end') }, `End ${periodLabel(s.clock.period)} now`) : null,
+    c.shared ? h('button.btn.block', { type: 'button', onclick: () => close('here') }, 'Who’s here') : null,
     c.fs.shotClockOn ? h('button.btn.block', { type: 'button', onclick: () => close('shot') }, c.shotHidden ? 'Show shot clock' : 'Hide shot clock (this game)') : null,
     h('a.btn.block', { href: `#/g/${c.game.id}` }, 'Game setup (plan next period)'),
     s.clock.phase !== 'pre' ? h('button.btn.danger.block', { type: 'button', onclick: () => close('reset') }, 'Reset game…') : null,
@@ -1180,6 +1191,7 @@ async function menu() {
   if (r === 'log') eventLog();
   if (r === 'reset') resetThisGame();
   if (r === 'plays') { c.keyPlaysHidden = !c.keyPlaysHidden; writePref('keyPlaysHidden', c.keyPlaysHidden); build(); }
+  if (r === 'here') await hereSheet();
   if (r === 'shot') { c.shotHidden = !c.shotHidden; writePref(`shotHidden:${c.game.id}`, c.shotHidden); build(); }
   if (r === 'end' && await confirmSheet(`End ${periodLabel(s.clock.period)}?`, 'Use this if the horn went before the app’s clock reached 0:00. The clock is set to 0:00 and every shift closes.', { ok: 'End period' })) {
     await endPeriod(compute(), true);

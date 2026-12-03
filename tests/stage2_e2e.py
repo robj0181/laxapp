@@ -232,7 +232,7 @@ with sync_playwright() as p:
     host.click('.coach-row:has-text("Kelly") .role-chip:has-text("Viewer")')
     host.wait_for_selector('.coach-row:has-text("Kelly"):has-text("No access")')
     view.goto(URL + f'#/view/s/{room}'); view.wait_for_selector('.viewer .game-row')
-    check(wait_for(lambda: 'No access' in view.inner_text('.viewer .game-row')), 'no role for the game: no access on the coach’s phone')
+    check(wait_for(lambda: 'No role' in view.inner_text('.viewer .game-row')), 'no role for the game: no access on the coach’s phone')
     host.click('.coach-row:has-text("Kelly") .role-chip:has-text("Stats")')
     host.wait_for_selector('.coach-row:has-text("Kelly"):has-text("Stats (this game)")')
     check(wait_for(lambda: 'You: Stats' in view.inner_text('.viewer .game-row')), 'role change reaches the coach’s phone')
