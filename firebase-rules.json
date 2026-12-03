@@ -17,6 +17,11 @@
           "$id": {
             ".write": "auth != null && root.child('games').child($room).child('meta/hostUid').val() === auth.uid"
           }
+        },
+        "notes": {
+          "$id": {
+            ".write": "auth != null && root.child('games').child($room).child('meta/expiresAt').val() > now && !data.exists() && newData.isString() && newData.val().length < 20000"
+          }
         }
       }
     }

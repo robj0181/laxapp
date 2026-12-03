@@ -20,6 +20,7 @@ import { uuid } from '../ids.js';
 import { go } from '../app.js';
 import { jersey, gameLabel, posBadge, playerPickerSheet, confirmAndResetGame } from './common.js';
 import { openShareSheet, syncIcon } from './sharing.js';
+import { hostNotes } from './notes.js';
 import { getShare, syncConfigured } from '../share.js';
 
 let ctx = null;
@@ -61,7 +62,10 @@ export async function render({ params }) {
   setHeader({
     title: gameLabel(game, gi),
     back: `#/g/${game.id}`,
-    actions: [h('button.icon-btn', { type: 'button', 'aria-label': 'More', onclick: menu }, '⋯')],
+    actions: [
+      h('button.btn.notes-btn', { type: 'button', onclick: () => hostNotes(game.id, { team, tournament }) }, 'Notes'),
+      h('button.icon-btn', { type: 'button', 'aria-label': 'More', onclick: menu }, '⋯'),
+    ],
   });
   root.addEventListener('pointerdown', () => { if (ctx) ctx.lastTouch = Date.now(); }, true);
   ctx.owed = (await tournamentOwed(data)).before[game.id] || {};
@@ -1051,6 +1055,7 @@ async function menu() {
   const s = compute();
   const r = await sheet('Game', (close) => [
     syncConfigured() ? h('button.btn.block', { type: 'button', onclick: () => close('share') }, c.shared ? 'Share game (QR) · shared' : 'Share game (QR) with viewer phones') : null,
+    h('button.btn.block', { type: 'button', onclick: () => close('notes') }, 'Game notes'),
     h('button.btn.block', { type: 'button', onclick: () => close('log') }, 'Event log (edit or delete subs, goals, plays)'),
     h('button.btn.block', { type: 'button', onclick: () => close('plays') }, c.keyPlaysHidden ? 'Show key-play buttons' : 'Hide key-play buttons'),
     s.clock.phase === 'live' ? h('button.btn.block', { type: 'button', onclick: () => close('end') }, `End ${periodLabel(s.clock.period)} now`) : null,
@@ -1063,6 +1068,7 @@ async function menu() {
     await openShareSheet(c.game.id);
     if (ctx === c) { c.shared = !!(await getShare(c.game.id)); build(); }
   }
+  if (r === 'notes') hostNotes(c.game.id, { team: c.team, tournament: c.tournament });
   if (r === 'log') eventLog();
   if (r === 'reset') resetThisGame();
   if (r === 'plays') { c.keyPlaysHidden = !c.keyPlaysHidden; writePref('keyPlaysHidden', c.keyPlaysHidden); build(); }

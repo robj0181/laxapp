@@ -16,6 +16,7 @@ import { jersey, gameLabel, confirmAndResetGame } from './common.js';
 import { go } from '../app.js';
 import { getShare } from '../share.js';
 import { confirmDeleteCloud, openShareSheet } from './sharing.js';
+import { hostNotes, notesList, notesOf } from './notes.js';
 
 /** Everything the Summary (and later the reports) need for one game. */
 export async function gameResult(gameId) {
@@ -147,6 +148,10 @@ export async function render({ params }) {
       nextGame ? h('a.btn.primary.grow', { href: `#/g/${nextGame.id}` }, `Next: ${gameLabel(nextGame, gi + 1)}`) : null),
     h('div.row', { style: { marginTop: '8px' } },
       h('a.btn.grow', { href: `#/live/${game.id}` }, 'Game screen and event log')),
+    h('div.row.between.section-row', h('h3.section-title', 'Game notes'),
+      h('button.btn', { type: 'button', onclick: async () => { await hostNotes(game.id, { team, tournament }); refresh(); } }, 'Add or edit')),
+    notesList(notesOf(r.events), tournament, { empty: 'No notes for this game.' }),
+
     share ? h('div.card.stack', { style: { marginTop: '12px' } },
       h('strong', 'Shared with viewer phones'),
       h('p.small.muted', `The encrypted cloud copy is deleted automatically on ${new Date(share.expiresAt).toLocaleDateString()}. Viewers keep what they already have; this phone keeps everything.`),

@@ -143,13 +143,38 @@ with sync_playwright() as p:
     host.click('button.opp-btn')
     check(wait_for(lambda: '0–1' in view.inner_text('.cb-score')), 'viewer sees the opponent goal')
 
-    # ---- signal lost, then back
+    # ---- game notes: host and viewer both add
+    host.evaluate("document.getElementById('toast-host').replaceChildren()")
+    host.click('button.notes-btn'); host.wait_for_selector('.sheet textarea.note-input')
+    host.select_option('.sheet select.note-author', 'Rob')
+    host.fill('.sheet textarea.note-input', 'Cal rolled an ankle, watch him')
+    host.click('.sheet button:has-text("Add note")')
+    host.wait_for_selector('.sheet .note-text:has-text("rolled an ankle")')
+    check('Rob' in host.inner_text('.sheet .note-meta'), 'host note shows who wrote it')
+    host.click('.sheet-close')
+    check(wait_for(lambda: 'rolled an ankle' in view.inner_text('.view-notes')), 'viewer sees the host note')
+    check('rolled an ankle' not in json.dumps(admin('/__admin/dump')), 'note text is encrypted in the cloud')
+    view.click('.view-notes button:has-text("Add note")'); view.wait_for_selector('.sheet textarea.note-input')
+    check(view.locator('.sheet select.note-author').count() == 0 and 'Kelly' in view.inner_text('.sheet'), 'viewer notes are from the coach they picked')
+    view.fill('.sheet textarea.note-input', 'Their #22 is beating our LD')
+    view.click('.sheet button:has-text("Add note")')
+    view.wait_for_selector('.sheet .note-text:has-text("#22")')
+    view.click('.sheet-close')
+    host_notes = '''async (gid) => { const ev = await import('./js/events.js'); return ev.resolveEvents(await ev.getGameEvents(gid)).filter(e => e.kind === 'note').map(e => e.author + ': ' + e.text); }'''
+    check(wait_for(lambda: any('Kelly: Their #22' in n for n in host.evaluate(host_notes, gid))), 'host receives the viewer note into its game')
+
     QUIET['net'] = True
     admin('/__admin/offline?on=1', 'POST')
     host.evaluate("document.getElementById('toast-host').replaceChildren()")
     check(make_sub(host, 'Eli', 'Bea'), 'host keeps working with no signal')
     check(wait_for(lambda: '⚠' in host.inner_text('.sync-icon')), f"host icon shows waiting uploads: {host.inner_text('.sync-icon')!r}")
     check(wait_for(lambda: 'No signal' in view.inner_text('.view-status')), 'viewer shows no signal')
+    view.click('.view-notes button:has-text("Add note")'); view.wait_for_selector('.sheet textarea.note-input')
+    view.fill('.sheet textarea.note-input', 'Written with no signal')
+    view.click('.sheet button:has-text("Add note")')
+    view.wait_for_selector('.sheet .note-item:has-text("Written with no signal")')
+    check('waiting for signal' in view.inner_text('.sheet .note-item:has-text("Written with no signal")'), 'viewer note waits for signal')
+    view.click('.sheet-close')
     check('Bea' in view.inner_text('.field-area'), 'viewer keeps showing what it had')
     if SHOTS: view.screenshot(path=os.path.join(SHOTS, 's2_viewer_offline.png'))
     admin('/__admin/offline?on=0', 'POST')
@@ -157,10 +182,20 @@ with sync_playwright() as p:
     check(wait_for(lambda: '✓' in host.inner_text('.sync-icon'), timeout=20), 'host catches up when signal returns')
     check(wait_for(lambda: 'Eli' in view.inner_text('.field-area') and 'Bea' not in view.inner_text('.field-area'), timeout=40), 'viewer catches up')
     QUIET['net'] = False
+    check(wait_for(lambda: any('no signal' in n for n in host.evaluate(host_notes, gid)), timeout=30), 'offline viewer note reaches the host once signal returns')
+    # host deletes the viewer's note: gone for everyone
+    nid = host.evaluate('''async (gid) => { const ev = await import('./js/events.js'); const n = ev.resolveEvents(await ev.getGameEvents(gid)).find(e => e.kind === 'note' && e.text.includes('#22')); await ev.voidEvent(n); return n.id; }''', gid)
+    check(wait_for(lambda: '#22' not in view.inner_text('.view-notes')), 'note deleted by the host disappears on the viewer')
 
     # ---- viewer reports
     view.goto(URL + f'#/view/r/{gid}'); view.wait_for_selector('.report-table')
     check('Dee' in view.inner_text('.report-table') and 'Northport' not in view.inner_text('.report-table'), 'viewer game report: minutes by player')
+    view.goto(URL + f'#/view/r/{gid}/notes'); view.wait_for_selector('.notes-list')
+    check('rolled an ankle' in view.inner_text('.notes-list') and 'no signal' in view.inner_text('.notes-list'), 'viewer game report has a Notes tab')
+    host.goto(URL + f'#/report/g/{gid}/notes'); host.wait_for_selector('.notes-list')
+    check('Kelly' in host.inner_text('.notes-list') and '#22' not in host.inner_text('.notes-list'), 'host Notes tab lists notes from every coach')
+    if SHOTS: host.screenshot(path=os.path.join(SHOTS, 's2_host_notes_report.png'))
+    host.goto(URL + f'#/live/{gid}'); host.wait_for_selector('.ftile')
     view.goto(URL + f'#/view/r/{gid}/stats'); view.wait_for_selector('.team-stats, .report-table')
     view.goto(URL + f'#/view/t/{tid}'); view.wait_for_selector('.report-table')
     check('Test Cup' in view.inner_text('.appbar-title'), 'viewer tournament report uses the tournament name from the QR code')

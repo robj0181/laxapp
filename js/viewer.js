@@ -4,7 +4,9 @@
 // with the key from the QR code, and run through the same engines the host
 // uses, so flags, minutes and reports match.
 import { createCloud } from './cloud.js';
-import { decryptJson, longUuid } from './crypto.js';
+import { decryptJson, encryptJson, longUuid } from './crypto.js';
+import { uuid } from './ids.js';
+import { NOTE_MAX } from './events.js';
 import { resolveEvents, compareEvents } from './events.js';
 import { withTeamDefaults } from './defaults.js';
 import { normalizeLineup } from './lineup.js';
@@ -44,6 +46,24 @@ function run(stores, mode, fn) {
 export const getRoom = (room) => run(['rooms'], 'readonly', (t) => t.objectStore('rooms').get(room));
 export const getRooms = () => run(['rooms'], 'readonly', (t) => t.objectStore('rooms').getAll());
 export const saveRoom = (rec) => run(['rooms'], 'readwrite', (t) => t.objectStore('rooms').put(rec));
+
+/** Change a room record in one transaction (read and write together), so updates never undo each other. */
+export function updateRoom(room, fn) {
+  return open().then((db) => new Promise((resolve, reject) => {
+    const t = db.transaction(['rooms'], 'readwrite');
+    const store = t.objectStore('rooms');
+    let out = null;
+    const req = store.get(room);
+    req.onsuccess = () => {
+      if (!req.result) return;
+      out = fn(req.result);
+      if (out) store.put(out);
+    };
+    t.oncomplete = () => resolve(out);
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
+  }));
+}
 const roomEvents = (room) => run(['events'], 'readonly', (t) => t.objectStore('events').index('room').getAll(room));
 
 export async function forgetRoom(room) {
@@ -104,8 +124,7 @@ async function storeEvents(rec, entries) {
 async function storeCtx(rec, text) {
   try {
     const ctx = await decryptJson(rec.key, text);
-    const cur = await getRoom(rec.room);
-    await saveRoom({ ...cur, ctx, gameId: ctx.game.id, tournamentId: ctx.tournamentId });
+    await updateRoom(rec.room, (cur) => ({ ...cur, ctx, gameId: ctx.game.id, tournamentId: ctx.tournamentId }));
     return true;
   } catch { return false; }
 }
@@ -116,15 +135,16 @@ export async function applyRemote(rec, path, data, kind) {
   const parts = path.split('/').filter(Boolean);
   if (!parts.length) {
     if (data == null) {
-      if (kind === 'put') { await saveRoom({ ...(await getRoom(rec.room)), gone: true }); return true; }
+      if (kind === 'put') { await updateRoom(rec.room, (cur) => ({ ...cur, gone: true })); return true; }
       return false;
     }
     if (typeof data.ctx === 'string') changed = (await storeCtx(rec, data.ctx)) || changed;
     if (data.events && typeof data.events === 'object') changed = (await storeEvents(rec, Object.entries(data.events))) > 0 || changed;
+    if (data.notes && typeof data.notes === 'object') changed = (await storeEvents(rec, Object.entries(data.notes))) > 0 || changed;
     return changed;
   }
   if (parts[0] === 'ctx' && typeof data === 'string') return storeCtx(rec, data);
-  if (parts[0] === 'events') {
+  if (parts[0] === 'events' || parts[0] === 'notes') {
     if (parts.length === 1 && data && typeof data === 'object') return (await storeEvents(rec, Object.entries(data))) > 0;
     if (parts.length === 2) return (await storeEvents(rec, [[parts[1], data]])) > 0;
   }
@@ -143,19 +163,78 @@ export function follow(room, { onChange, onState }) {
         const rec = await getRoom(room);
         if (!rec) return;
         if (await applyRemote(rec, path, data, kind)) {
-          await saveRoom({ ...(await getRoom(room)), lastAt: Date.now() });
+          await updateRoom(room, (cur) => ({ ...cur, lastAt: Date.now() }));
           onChange();
         }
       }).catch((err) => console.warn('viewer update failed', err));
     },
     onState: async (s) => {
       if (s === 'live') {
-        const rec = await getRoom(room);
-        if (rec) await saveRoom({ ...rec, lastSeenAt: Date.now() });
+        const rec = await updateRoom(room, (cur) => ({ ...cur, lastSeenAt: Date.now() }));
+        if (rec?.pendingNotes?.length) flushNotes(room).then(() => onChange()).catch(() => {});
       }
       onState(s);
     },
   });
+}
+
+// ---------------------------------------------------------------- notes from this phone
+
+async function viewerDevice() {
+  return run(['meta'], 'readonly', (t) => t.objectStore('meta').get('device')).then(async (row) => {
+    if (row) return row.value;
+    const value = { deviceId: uuid(), seq: 0 };
+    await run(['meta'], 'readwrite', (t) => t.objectStore('meta').put({ key: 'device', value }));
+    return value;
+  });
+}
+
+/**
+ * Add a game note from this viewer phone. It is saved here at once and
+ * uploaded (encrypted) when there is signal; the host adds it to the game.
+ */
+export async function addViewerNote(room, { text, author, period, gameClock, phase }) {
+  const clean = String(text || '').trim().slice(0, NOTE_MAX);
+  if (!clean) return null;
+  const rec = await getRoom(room);
+  if (!rec?.ctx) throw new Error('Wait until the game has loaded.');
+  const dev = await viewerDevice();
+  dev.seq += 1;
+  await run(['meta'], 'readwrite', (t) => t.objectStore('meta').put({ key: 'device', value: dev }));
+  const ev = {
+    id: uuid(), gameId: rec.ctx.game.id, deviceId: dev.deviceId, role: 'Viewer', seq: dev.seq, wallTime: Date.now(),
+    kind: 'note', text: clean, author: author || '', period: period ?? null, gameClock: gameClock ?? null, phase: phase || null,
+  };
+  await run(['events'], 'readwrite', (t) => t.objectStore('events').put({ k: `${room}:${ev.id}`, room, ev }));
+  if (seen.has(room)) seen.get(room).add(ev.id);
+  await updateRoom(room, (cur) => ({ ...cur, pendingNotes: [...(cur.pendingNotes || []), ev] }));
+  await flushNotes(room);
+  return ev;
+}
+
+const flushing = new Map(); // room -> promise: one upload pass at a time
+
+/** Upload notes written here while there was no signal. Returns how many are still waiting. */
+export function flushNotes(room) {
+  const prev = flushing.get(room) || Promise.resolve();
+  const next = prev.catch(() => {}).then(() => flushNow(room));
+  flushing.set(room, next);
+  next.finally(() => { if (flushing.get(room) === next) flushing.delete(room); }).catch(() => {});
+  return next;
+}
+
+async function flushNow(room) {
+  let rec = await getRoom(room);
+  for (const ev of [...(rec?.pendingNotes || [])]) {
+    try {
+      await viewerCloud().put(`games/${room}/notes/${ev.id}`, await encryptJson(rec.key, ev));
+    } catch (err) {
+      if (!err.denied) break; // no signal: keep it for later
+      // Refused: already uploaded, or the game is no longer shared. Either way, stop retrying.
+    }
+    await updateRoom(room, (cur) => ({ ...cur, pendingNotes: (cur.pendingNotes || []).filter((x) => x.id !== ev.id) }));
+  }
+  return ((await getRoom(room))?.pendingNotes || []).length;
 }
 
 // ---------------------------------------------------------------- data for the engines

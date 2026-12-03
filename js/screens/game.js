@@ -3,6 +3,7 @@
 // lineup, Apply lines and templates.
 import { h, clear, setHeader, field, segmented, sheet, confirmSheet, toast } from '../ui.js';
 import { openShareSheet } from './sharing.js';
+import { hostNotes } from './notes.js';
 import { syncConfigured } from '../share.js';
 import {
   loadTournament, saveLineup, emptyLineup, setRosterEntry, displayName, fullName, periodShort, saveGame,
@@ -46,7 +47,10 @@ export async function render({ params }) {
   setHeader({
     title: gameLabel(game, gi),
     back: `#/t/${tournament.id}/games`,
-    actions: syncConfigured() ? [h('button.btn.share-btn', { type: 'button', onclick: () => openShareSheet(game.id) }, 'Share')] : [],
+    actions: [
+      h('button.btn.share-btn', { type: 'button', onclick: () => hostNotes(game.id, { team: data.team, tournament }) }, 'Notes'),
+      syncConfigured() ? h('button.btn.share-btn', { type: 'button', onclick: () => openShareSheet(game.id) }, 'Share') : null,
+    ],
   });
 
   // ---- actions

@@ -14,8 +14,10 @@ import { clockAt, computeGame, computeStats, designatedGoalies, shiftColor, next
 import { makeRosterLookup, slotsFor, slotGroup } from '../lineup.js';
 import { displayName, periodShort } from '../data.js';
 import {
-  joinRoom, getRoom, getRooms, saveRoom, forgetRoom, follow, tournamentData, roomTeam, VIEW_SOURCE,
+  joinRoom, getRoom, getRooms, updateRoom, forgetRoom, follow, tournamentData, roomTeam, VIEW_SOURCE,
+  addViewerNote, roomResolvedEvents,
 } from '../viewer.js';
+import { notesSheet, notesList, notesOf, nowInGame } from './notes.js';
 import { tournamentView, gameView } from './reports.js';
 import { jersey, gameLabel } from './common.js';
 import { go } from '../app.js';
@@ -58,7 +60,7 @@ export async function renderJoin({ params, team }) {
 function coachPicker(rec) {
   const coaches = rec.payload?.coaches || [];
   const pick = async (name) => {
-    await saveRoom({ ...(await getRoom(rec.room)), coach: name });
+    await updateRoom(rec.room, (cur) => ({ ...cur, coach: name }));
     go(`#/view/g/${rec.room}`);
   };
   if (!coaches.length) { setTimeout(() => pick(null), 0); return h('div.card.empty', 'Opening the game…'); }
@@ -234,13 +236,13 @@ function build(s) {
     h('a.btn', { href: VIEW_SOURCE.tournamentHref(tour.id) }, 'Tournament'));
 
   if (ph === 'pre') {
-    return h('div', header, statusLine(me), h('div.card.empty', 'The game hasn’t started yet.'), links);
+    return h('div', header, statusLine(me), h('div.card.empty', 'The game hasn’t started yet.'), notesCard(), links);
   }
   if (ph === 'final') {
     return h('div', header, statusLine(me),
       h('div.card.center.score-card', h('div.small.muted', 'Final'), h('div.final-score', `${sc.us}–${sc.them}`),
         h('div.small.muted', Array.from({ length: fs.periods }, (_, i) => `${periodLabel(i + 1)} ${sc.byPeriod[i + 1]?.us || 0}–${sc.byPeriod[i + 1]?.them || 0}`).join(', '))),
-      behindList(s), links);
+      behindList(s), notesCard(), links);
   }
 
   const slots = slotsFor(tour.format, tour.format === 'sixes' ? '3-2' : 'field', fs.playersOnField);
@@ -255,6 +257,7 @@ function build(s) {
     ph === 'live' ? breakList(s) : null,
     behindList(s),
     ph === 'live' ? nextUpList(s) : null,
+    notesCard(),
     links,
   );
 }
@@ -324,6 +327,41 @@ function nextUpList(s) {
     pairs.length ? pairs.map((p) => h('span.nu-chip', h('span.in', name(p.in)), ' for ', h('span.out', name(p.out))))
       : h('span.small.muted', 'Nobody is due yet.'),
     h('span.small.muted', { style: { width: '100%' } }, 'Suggestions only. The host coach makes the subs.'));
+}
+
+/** The latest notes, and Add note (any coach, including viewers). */
+function notesCard() {
+  const me = live;
+  const pending = new Set((me.rec?.pendingNotes || []).map((n) => n.id));
+  const notes = notesOf(me.events).map((n) => (pending.has(n.id) ? { ...n, pending: true } : n));
+  const tour = me.data.data.tournament;
+  return h('div.card.stack.view-notes',
+    h('div.row.between', h('h3', `Game notes${notes.length ? ` · ${notes.length}` : ''}`),
+      h('button.btn.primary', { type: 'button', onclick: () => openViewerNotes() }, 'Add note')),
+    notesList(notes.slice(-3).reverse(), tour, { empty: 'No notes yet. Anything you add is shared with every coach on this game.' }),
+    notes.length > 3 ? h('button.btn.block', { type: 'button', onclick: () => openViewerNotes() }, `All ${notes.length} notes`) : null);
+}
+
+async function openViewerNotes() {
+  const me = live;
+  if (!me?.rec) return;
+  const room = me.room;
+  const tour = me.data.data.tournament;
+  await notesSheet({
+    tournament: tour,
+    author: me.rec.coach || '',
+    lockAuthor: true,
+    load: async () => {
+      const rec = await getRoom(room);
+      const pending = new Set((rec?.pendingNotes || []).map((n) => n.id));
+      return notesOf(await roomResolvedEvents(room)).map((n) => (pending.has(n.id) ? { ...n, pending: true } : n));
+    },
+    add: async (text) => {
+      const at = nowInGame(await roomResolvedEvents(room), me.game, tour.formatSettings.periods);
+      await addViewerNote(room, { text, author: me.rec.coach || '', ...at });
+    },
+  });
+  if (live === me) reload();
 }
 
 async function menu(room) {

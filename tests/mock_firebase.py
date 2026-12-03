@@ -103,6 +103,10 @@ def can_write(uid, parts, value):
         return host == uid
     if parts[2] == 'events' and len(parts) == 4:
         return host == uid
+    if parts[2] == 'notes' and len(parts) == 4:
+        exp = meta.get('expiresAt')
+        exists = get_at(parts) is not None
+        return isinstance(exp, (int, float)) and exp > now_ms() and not exists and isinstance(value, str) and len(value) < 20000
     return False
 
 

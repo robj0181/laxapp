@@ -10,6 +10,7 @@
 //   slotChange { period, gameClock, assignments: {slot: playerId} }
 //   availability { playerId, available, period, gameClock }
 //   stat       { period, gameClock, type, playerId, linkedGoalId, onField: [] }
+//   note       { text, author, period|null, gameClock|null }   free-text game note
 //   correction { targetId, action: void|amend, changes }
 import { tx, EVENT_STORE, META_STORE } from './db.js';
 import { uuid } from './ids.js';
@@ -20,7 +21,10 @@ export const ROLE_FOR_KIND = {
   slotChange: 'Subs',
   availability: 'Subs',
   stat: 'Stats',
+  note: 'Subs',
 };
+
+export const NOTE_MAX = 2000; // characters
 
 let cachedDeviceId = null;
 
@@ -112,4 +116,36 @@ export function resolveEvents(events) {
   return sorted
     .filter((e) => e.kind !== 'correction' && !voided.has(e.id))
     .map((e) => (amends.has(e.id) ? { ...e, ...amends.get(e.id), amended: true } : e));
+}
+
+/**
+ * Add events written by another phone (a viewer's game note). Only notes are
+ * accepted, for the given game, each once. Returns the events added.
+ */
+export async function importNotes(gameId, list) {
+  const ok = list.filter((e) => e && e.kind === 'note' && typeof e.id === 'string' && typeof e.deviceId === 'string'
+    && Number.isFinite(e.seq) && Number.isFinite(e.wallTime) && typeof e.text === 'string' && e.text.trim() && e.text.length <= NOTE_MAX);
+  if (!ok.length) return [];
+  const added = await tx(EVENT_STORE, 'readwrite', async (s, p) => {
+    const out = [];
+    for (const e of ok) {
+      if (await p(s[EVENT_STORE].get(e.id))) continue;
+      const dup = await p(s[EVENT_STORE].index('device_seq').get([e.deviceId, e.seq]));
+      if (dup) continue;
+      const ev = {
+        id: e.id, gameId, deviceId: e.deviceId, role: 'Viewer', seq: e.seq, wallTime: e.wallTime, kind: 'note',
+        text: e.text.trim(), author: typeof e.author === 'string' ? e.author.slice(0, 60) : '',
+        period: Number.isFinite(e.period) ? e.period : null, gameClock: Number.isFinite(e.gameClock) ? e.gameClock : null,
+        phase: ['pre', 'live', 'break', 'final'].includes(e.phase) ? e.phase : null,
+      };
+      await p(s[EVENT_STORE].add(ev));
+      out.push(ev);
+    }
+    return out;
+  });
+  if (added.length && typeof window !== 'undefined') {
+    for (const ev of added) window.dispatchEvent(new CustomEvent('lax:event', { detail: ev }));
+    window.dispatchEvent(new CustomEvent('lax:notes', { detail: { gameId } }));
+  }
+  return added;
 }

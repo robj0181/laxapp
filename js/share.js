@@ -11,12 +11,12 @@
 // so GO and GOAL never wait for the network. Anything not yet uploaded is
 // retried when signal returns.
 import { get as dbGet, getMeta, setMeta, tx, META_STORE } from './db.js';
-import { getGameEvents } from './events.js';
+import { getGameEvents, importNotes } from './events.js';
 import { loadTournament, displayName } from './data.js';
 import { tournamentOwed } from './owed.js';
 import { createCloud, CloudError } from './cloud.js';
 import { cloudConfig } from './cloud-config.js';
-import { encryptJson, randomId, newKeyText, packJson, shortUuid } from './crypto.js';
+import { encryptJson, decryptJson, randomId, newKeyText, packJson, shortUuid } from './crypto.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const MAX_AHEAD = 59 * DAY; // the database rules refuse expiry dates more than 60 days ahead
@@ -156,6 +156,7 @@ export async function deleteShare(gameId) {
     }
   }
   await tx(META_STORE, 'readwrite', (s, p) => p(s[META_STORE].delete(shareKey(gameId))));
+  stopNotes(gameId);
   setStatus(gameId, null);
 }
 
@@ -250,6 +251,7 @@ async function runSync(gameId) {
     }
     backoff.delete(gameId);
     setStatus(gameId, { state: 'ok', pending: 0, at: Date.now() });
+    followNotes(share);
   } catch (err) {
     const left = (await getGameEvents(gameId)).length - ((await getShare(gameId))?.uploaded.length || 0);
     if (err instanceof CloudError && err.denied && !err.offline) {
@@ -286,6 +288,41 @@ export function startOutbox() {
   });
   window.addEventListener('online', () => syncAll());
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncAll(); });
-  cleanupExpired().finally(() => syncAll());
+  cleanupExpired().finally(async () => {
+    syncAll();
+    for (const share of await listShares()) if (share.hostUid && share.expiresAt > Date.now()) followNotes(share);
+  });
+}
+
+// ---------------------------------------------------------------- notes from viewer phones
+
+// Viewers may add game notes (encrypted, write-once) under /games/{room}/notes.
+// The host follows them, adds them to its own event log, and the outbox then
+// sends them to every viewer with the rest of the game.
+const noteStreams = new Map(); // gameId -> stream
+
+export function followNotes(share) {
+  if (!share || noteStreams.has(share.gameId) || share.expiresAt <= Date.now()) return;
+  let chain = Promise.resolve();
+  const stream = hostCloud().stream(`games/${share.room}/notes`, {
+    onData: (path, data) => {
+      const entries = path === '/' ? Object.entries(data || {}) : [[path.split('/').filter(Boolean)[0], data]];
+      chain = chain.then(async () => {
+        const list = [];
+        for (const [, text] of entries) {
+          if (typeof text !== 'string') continue;
+          try { list.push(await decryptJson(share.key, text)); } catch { /* not from this game */ }
+        }
+        if (list.length) await importNotes(share.gameId, list);
+      }).catch((err) => console.warn('note import failed', err));
+    },
+    onState: (s) => { if (s === 'denied') stopNotes(share.gameId); },
+  });
+  noteStreams.set(share.gameId, stream);
+}
+
+function stopNotes(gameId) {
+  const s = noteStreams.get(gameId);
+  if (s) { s.stop(); noteStreams.delete(gameId); }
 }
 

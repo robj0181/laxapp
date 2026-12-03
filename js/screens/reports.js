@@ -13,6 +13,7 @@ import {
 } from '../report.js';
 import { shareCsv, shareFile, reportImage, reportPdf, safeName, chartColor } from '../export.js';
 import { gameLabel } from './common.js';
+import { notesList, notesOf, noteWhen } from './notes.js';
 
 // ---------------------------------------------------------------- list
 async function listView() {
@@ -200,7 +201,7 @@ function alertsTable(alerts) {
 // ---------------------------------------------------------------- game report
 const G_TABS = [
   { id: 'minutes', label: 'Minutes' }, { id: 'alerts', label: 'Alerts' }, { id: 'shifts', label: 'Shift chart' },
-  { id: 'positions', label: 'By position' }, { id: 'stats', label: 'Stats' },
+  { id: 'positions', label: 'By position' }, { id: 'stats', label: 'Stats' }, { id: 'notes', label: 'Notes' },
 ];
 
 export async function gameView(gid, tab, src = LOCAL_SOURCE) {
@@ -224,6 +225,7 @@ export async function gameView(gid, tab, src = LOCAL_SOURCE) {
   const periodLabels = Array.from({ length: periods }, (_, i) => periodShort(t, i + 1));
   let table = null;
   let teamTable = null;
+  let imgTable = null; // a version of the table for images and PDFs, if it differs
   let chart = null;
   let body;
   let label;
@@ -244,6 +246,16 @@ export async function gameView(gid, tab, src = LOCAL_SOURCE) {
     label = 'Minutes by position';
     table = positionMatrix({ players: r.players, results: [res] });
     body = [renderTable(table, { onRow: (row) => open(row.id) })];
+  } else if (current === 'notes') {
+    label = 'Notes';
+    const notes = notesOf(res.events);
+    table = {
+      columns: [{ key: 'when', label: 'When' }, { key: 'name', label: 'From' }, { key: 'note', label: 'Note' }],
+      rows: notes.map((n) => ({ id: n.id, cells: [noteWhen(n, t), n.author || (n.role === 'Viewer' ? 'Viewer' : 'Host phone'), n.text] })),
+    };
+    // Images and PDFs: wrap long notes onto extra rows so the page stays readable.
+    imgTable = { ...table, rows: table.rows.flatMap((r) => wrapText(r.cells[2], 64).map((line, i) => ({ id: `${r.id}:${i}`, cells: i ? ['', '', line] : [r.cells[0], r.cells[1], line] }))) };
+    body = [notesList(notes, t, { empty: 'No notes for this game.' })];
   } else {
     label = 'Stats';
     teamTable = teamStatsByPeriod({ events: res.events, periods, periodLabels, draw: r.draw, customs: r.customs, shownPlays: r.team.defaults.keyPlays });
@@ -270,10 +282,24 @@ export async function gameView(gid, tab, src = LOCAL_SOURCE) {
         ...(table ? [{ title: teamTable ? 'Players' : '', table }] : []),
         ...(chart ? [{ title: 'Shifts (period, player, from, to, slot)', lines: chart.rows.flatMap((row) => row.bars.map((b) => [periodLabels[b.period - 1], row.label, mmss(b.from * game.periodLengthSec), mmss(b.to * game.periodLengthSec), b.slot])) }] : []),
       ]),
-      image: () => reportImage({ team: r.team, title: `${gameLabel(game, gi)} · ${label}`, subtitle, tables: [teamTable, table], chart, periodLabels, format: t.format }),
-      pdf: () => reportPdf({ team: r.team, title: `${gameLabel(game, gi)} · ${label}`, subtitle, tables: [teamTable, table], chart, periodLabels, format: t.format }),
+      image: () => reportImage({ team: r.team, title: `${gameLabel(game, gi)} · ${label}`, subtitle, tables: [teamTable, imgTable || table], chart, periodLabels, format: t.format }),
+      pdf: () => reportPdf({ team: r.team, title: `${gameLabel(game, gi)} · ${label}`, subtitle, tables: [teamTable, imgTable || table], chart, periodLabels, format: t.format }),
     }),
   );
+}
+
+function wrapText(text, width) {
+  const lines = [];
+  for (const para of String(text).split(/\n+/)) {
+    let line = '';
+    for (const word of para.split(/\s+/).filter(Boolean)) {
+      if (line && (line + ' ' + word).length > width) { lines.push(line); line = ''; }
+      line = line ? `${line} ${word}` : word;
+      while (line.length > width) { lines.push(line.slice(0, width)); line = line.slice(width); }
+    }
+    if (line) lines.push(line);
+  }
+  return lines.length ? lines : [''];
 }
 
 /** Shift chart as SVG: one row per player, one panel per period. */
