@@ -2,7 +2,7 @@
 // fair-share result, owed time carried to the next game, stats and
 // plus/minus. Prompts for a backup at the end of each game.
 import { h, setHeader, toast } from '../ui.js';
-import { loadTournament, displayName, periodShort } from '../data.js';
+import { loadTournament, displayName, periodShort, isSeason } from '../data.js';
 import { get as dbGet, getMeta } from '../db.js';
 import { getGameEvents, resolveEvents } from '../events.js';
 import { clockAt, computeGame, computeStats, designatedGoalies } from '../engine.js';
@@ -54,6 +54,7 @@ export async function render({ params }) {
   const sc = stats.score;
   const draw = tournament.formatSettings.restartLabel === 'Draw';
   const owedNext = owed.after[game.id] || {};
+  const season = isSeason(tournament);
   const nextGame = games[gi + 1];
   const customs = (team.defaults.customPlays || []);
 
@@ -79,7 +80,7 @@ export async function render({ params }) {
       h('td.mono', mmss(totalMin)),
       h('td.mono', n(shiftsN)),
       h('td.mono', ''),
-      h('td.mono', (() => { const o = sum(({ p }) => owedNext[p.id]); return o ? mmss(o) : ''; })()),
+      season ? null : h('td.mono', (() => { const o = sum(({ p }) => owedNext[p.id]); return o ? mmss(o) : ''; })()),
       h('td.mono', n(sum(({ st }) => st.goals))), h('td.mono', n(sum(({ st }) => st.assists))), h('td.mono', n(sum(({ st }) => st.points))),
       h('td.mono', n(sum(({ st }) => st.shots))),
       h('td.mono', fw || fl ? `${fw}-${fl}` : ''),
@@ -89,7 +90,7 @@ export async function render({ params }) {
       h('td.mono', ''));
   };
 
-  const head = ['#', 'Player', 'Time', 'Shifts', 'vs par', 'Owed next',
+  const head = ['#', 'Player', 'Time', 'Shifts', 'vs par', ...(season ? [] : ['Owed next']),
     'G', 'A', 'Pts', 'Sh', draw ? 'Draw W-L' : 'FO W-L', 'GB', 'TA', 'CT', 'TO', 'Sv', ...customs.map((c) => c.label), '+/−'];
 
   return h('div',
@@ -134,17 +135,17 @@ export async function render({ params }) {
           h('td.mono', mmss(timeOf(t))),
           h('td.mono', n(fs.length)),
           h('td.mono', { class: t.flag === 'red' || t.flag === 'amber' ? t.flag : '' }, vs),
-          h('td.mono', owedNext[p.id] ? h('b', mmss(owedNext[p.id])) : ''),
+          season ? null : h('td.mono', owedNext[p.id] ? h('b', mmss(owedNext[p.id])) : ''),
           h('td.mono', n(st.goals)), h('td.mono', n(st.assists)), h('td.mono', n(st.points)), h('td.mono', n(st.shots)),
           h('td.mono', st.foWon || st.foLost ? `${st.foWon || 0}-${st.foLost || 0}` : ''),
           h('td.mono', n(st.gb)), h('td.mono', n(st.takeaway)), h('td.mono', n(st.causedTO)), h('td.mono', n(st.turnover)), h('td.mono', n(st.save)),
           customs.map((c) => h('td.mono', n(st.custom?.[c.id]))),
           h('td.mono', pm(st.plusMinus)));
       }), totalRow()))),
-    h('p.small.muted', 'Time: minutes played, on the field and in goal together. vs par: field time against each player’s fair share at the final horn (− behind, + ahead). Owed next: the shortfall carried into the next game of this tournament, where it raises that player’s par and moves them up in lineup suggestions. Goalies aren’t judged on par.'),
+    h('p.small.muted', season ? 'Time: minutes played, on the field and in goal together. vs par: field time against each player’s fair share at the final horn (− behind, + ahead). In a season each game is judged on its own. Goalies aren’t judged on par.' : 'Time: minutes played, on the field and in goal together. vs par: field time against each player’s fair share at the final horn (− behind, + ahead). Owed next: the shortfall carried into the next game of this tournament, where it raises that player’s par and moves them up in lineup suggestions. Goalies aren’t judged on par.'),
 
     h('div.row', { style: { marginTop: '12px' } },
-      h('a.btn.grow', { href: `#/t/${tournament.id}/games` }, 'Tournament'),
+      h('a.btn.grow', { href: `#/t/${tournament.id}/games` }, season ? 'Season' : 'Tournament'),
       nextGame ? h('a.btn.primary.grow', { href: `#/g/${nextGame.id}` }, `Next: ${gameLabel(nextGame, gi + 1)}`) : null),
     h('div.row', { style: { marginTop: '8px' } },
       h('a.btn.grow', { href: `#/live/${game.id}` }, 'Game screen and event log')),

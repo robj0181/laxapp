@@ -287,7 +287,7 @@ export async function tournamentData(tournamentId) {
     status: r.ctx.game.status, viewIndex: r.ctx.game.index, room: r.room,
   }));
   const tournament = {
-    id: tournamentId, name: last.payload?.tournament || 'Tournament', format: ctx.format, formatSettings: ctx.formatSettings,
+    id: tournamentId, kind: ctx.kind || 'tournament', name: last.payload?.tournament || (ctx.kind === 'season' ? 'Season' : 'Tournament'), format: ctx.format, formatSettings: ctx.formatSettings,
     tournamentAvailability: ctx.tournamentAvailability || {}, gameIds: games.map((g) => g.id), startDate: '', endDate: '',
   };
   const entries = rooms.flatMap((r) => r.ctx.entries || []);

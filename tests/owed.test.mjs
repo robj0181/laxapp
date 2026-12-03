@@ -40,3 +40,14 @@ test('older owedAdjustments are read as edits before the first game', () => {
   assert.deepEqual(e.map(({ playerId, beforeGameId, seconds }) => ({ playerId, beforeGameId, seconds })), [{ playerId: 'a', beforeGameId: 'G1', seconds: 120 }]);
   assert.deepEqual(owedChain({ gameIds: ['G1'], edits: e, results: {} }).before.G1, { a: 120 });
 });
+
+test('a season never carries owed time between games', async () => {
+  const { tournamentOwed } = await import('../js/owed.js');
+  const o = await tournamentOwed({
+    tournament: { kind: 'season', gameIds: ['a', 'b'], owedEdits: [{ playerId: 'p', beforeGameId: 'b', seconds: 120 }] },
+    games: [{ id: 'a', status: 'final' }, { id: 'b', status: 'planned' }], players: [], entries: [], lineups: {}, team: { defaults: {} },
+  });
+  assert.deepEqual(o.before, { a: {}, b: {} });
+  assert.deepEqual(o.after, { a: {}, b: {} });
+  assert.deepEqual(o.next, {});
+});

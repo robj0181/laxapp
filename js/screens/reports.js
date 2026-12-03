@@ -9,8 +9,9 @@ import { dateRange, mmss } from '../format.js';
 import { FORMATS } from '../defaults.js';
 import {
   loadReport, minutesMatrix, gameMinutes, positionMatrix, playerPositions, gameTable, tournamentTable,
-  alertsSummary, chartData, toCsv, teamStatsByPeriod,
+  alertsSummary, chartData, toCsv, teamStatsByPeriod, dropColumns,
 } from '../report.js';
+import { isSeason, kindWord } from '../data.js';
 import { shareCsv, shareFile, reportImage, reportPdf, safeName, chartColor } from '../export.js';
 import { gameLabel } from './common.js';
 import { notesList, notesOf, noteWhen, deleteNote } from './notes.js';
@@ -23,10 +24,10 @@ async function listView() {
   return h('div',
     list.length
       ? h('div.list', list.map((t) => h('a.list-item', { href: `#/report/t/${t.id}` },
-        h('div.grow', h('div.pname', t.name || 'Untitled tournament'),
-          h('div.psub', [dateRange(t.startDate, t.endDate), FORMATS[t.format].label, `${(t.gameIds || []).length} games`].filter(Boolean).join(' · '))),
+        h('div.grow', h('div.pname', t.name || (isSeason(t) ? 'Untitled season' : 'Untitled tournament')),
+          h('div.psub', [isSeason(t) ? 'Season' : 'Tournament', dateRange(t.startDate, t.endDate), FORMATS[t.format].label, `${(t.gameIds || []).length} games`].filter(Boolean).join(' · '))),
         h('span.small.muted', 'Open →'))))
-      : h('div.card.empty', 'No tournaments yet. Reports appear once games have been played.'),
+      : h('div.card.empty', 'No seasons or tournaments yet. Reports appear once games have been played.'),
   );
 }
 
@@ -133,28 +134,32 @@ export const LOCAL_SOURCE = {
 
 export async function tournamentView(tid, tab, src = LOCAL_SOURCE) {
   const r = await src.loadTournament(tid);
-  if (!r) { setHeader({ title: 'Report', back: src.listHref }); return h('div.card.empty', 'This tournament no longer exists.'); }
+  if (!r) { setHeader({ title: 'Report', back: src.listHref }); return h('div.card.empty', 'This season or tournament no longer exists.'); }
   const t = r.tournament;
-  setHeader({ title: `${t.name || 'Tournament'} report`, back: src.listHref });
+  setHeader({ title: `${t.name || (isSeason(t) ? 'Season' : 'Tournament')} report`, back: src.listHref });
   const current = T_TABS.some((x) => x.id === tab) ? tab : 'minutes';
   const results = r.results;
   const base = src.tournamentHref(tid);
   const subtitle = [dateRange(t.startDate, t.endDate), `${results.length} of ${r.games.length} games played`, 'Time = field + goal'].filter(Boolean).join(' · ');
   if (!results.length) {
-    return h('div', h('div.card.empty', 'No games have been played in this tournament yet.'));
+    return h('div', h('div.card.empty', `No games have been played in this ${kindWord(t)} yet.`));
   }
   const alerts = alertsSummary({ players: r.players, results, flags: r.team.defaults.flags, owedNow: r.owed.next });
   const open = (id) => playerSheet(r, id, results);
+  const season = isSeason(t);
+  const noOwed = (tb) => (season ? dropColumns(tb, ['owed', 'owedNext']) : tb);
 
   let table = null;
   let body;
   let label = '';
   if (current === 'minutes') {
     label = 'Minutes by game';
-    table = minutesMatrix({ players: r.players, results, owedNow: r.owed.next });
+    table = noOwed(minutesMatrix({ players: r.players, results, owedNow: r.owed.next }));
     body = [
       renderTable(table, { onRow: (row) => open(row.id) }),
-      h('p.small.muted', 'Minutes per game (field and goal together), the tournament total, and owed time going into the next game. “out” = not available. Tap a player for their minutes by position.'),
+      h('p.small.muted', season
+        ? 'Minutes per game (field and goal together) and the season total. Each game is judged on its own; no owed time carries between games. “out” = not available. Tap a player for their minutes by position.'
+        : 'Minutes per game (field and goal together), the tournament total, and owed time going into the next game. “out” = not available. Tap a player for their minutes by position.'),
       h('h3.section-title.no-print', 'Game reports'),
       h('div.list.no-print', results.map((res) => h('a.list-item', { href: src.gameHref(res.game.id) },
         h('div.grow', h('div.pname', gameLabel(res.game, res.index)), h('div.psub', res.clock.phase === 'final' ? 'Final' : 'In progress')),
@@ -163,17 +168,17 @@ export async function tournamentView(tid, tab, src = LOCAL_SOURCE) {
   } else if (current === 'alerts') {
     label = 'Alerts';
     body = [alertsView(alerts, open, { scope: `across ${results.length} game${results.length === 1 ? '' : 's'}` })];
-    table = alertsTable(alerts);
+    table = season ? dropColumns(alertsTable(alerts), ['c7']) : alertsTable(alerts);
   } else if (current === 'positions') {
     label = 'Minutes by position';
     table = positionMatrix({ players: r.players, results });
-    body = [renderTable(table, { onRow: (row) => open(row.id) }), h('p.small.muted', 'Tournament minutes at each position (G = goal). Tap a player to see each game.')];
+    body = [renderTable(table, { onRow: (row) => open(row.id) }), h('p.small.muted', season ? 'Season minutes at each position (G = goal). Tap a player to see each game.' : 'Tournament minutes at each position (G = goal). Tap a player to see each game.')];
   } else {
     label = 'Stats';
-    table = tournamentTable({ players: r.players, results, owedNow: r.owed.next, customs: r.customs, draw: r.draw });
+    table = noOwed(tournamentTable({ players: r.players, results, owedNow: r.owed.next, customs: r.customs, draw: r.draw }));
     body = [renderTable(table, { onRow: (row) => open(row.id) })];
   }
-  const fileBase = `${t.name || 'Tournament'} ${label}`;
+  const fileBase = `${t.name || (season ? 'Season' : 'Tournament')} ${label}`;
   return h('div',
     h('p.small.muted.center', { style: { margin: '0 0 10px' } }, subtitle),
     tabs(base, current, T_TABS.map((x) => (x.id === 'alerts' ? { ...x, label: `Alerts${alerts.under.length + alerts.over.length ? ` (${alerts.under.length + alerts.over.length})` : ''}` } : x))),
@@ -221,6 +226,8 @@ export async function gameView(gid, tab, src = LOCAL_SOURCE) {
   const subtitle = `${res.clock.phase === 'final' ? 'Final' : 'In progress'} ${sc.us}–${sc.them} (${byPeriod}) · Time = field + goal`;
   const owedNext = r.owed.after[gid] || {};
   const alerts = alertsSummary({ players: r.players, results: [res], flags: r.team.defaults.flags, owedNow: owedNext });
+  const season = isSeason(t);
+  const noOwed = (tb) => (season ? dropColumns(tb, ['owed', 'owedNext']) : tb);
   const open = (id) => playerSheet(r, id, [res]);
 
   const periodLabels = Array.from({ length: periods }, (_, i) => periodShort(t, i + 1));
@@ -232,12 +239,12 @@ export async function gameView(gid, tab, src = LOCAL_SOURCE) {
   let label;
   if (current === 'minutes') {
     label = 'Minutes';
-    table = gameMinutes({ players: r.players, state: res.state, owedNext });
+    table = noOwed(gameMinutes({ players: r.players, state: res.state, owedNext }));
     body = [renderTable(table, { onRow: (row) => open(row.id), highlight: (row) => (row.flag === 'red' || row.flag === 'amber' ? `flag-${row.flag}` : '') }),
-      h('p.small.muted', 'vs par: field time against fair share (− behind, + ahead). Owed next: carried into the next game.')];
+      h('p.small.muted', season ? 'vs par: field time against fair share (− behind, + ahead). Each game of a season is judged on its own.' : 'vs par: field time against fair share (− behind, + ahead). Owed next: carried into the next game.')];
   } else if (current === 'alerts') {
     label = 'Alerts';
-    table = alertsTable(alerts);
+    table = season ? dropColumns(alertsTable(alerts), ['c7']) : alertsTable(alerts);
     body = [alertsView(alerts, open, { scope: 'in this game' })];
   } else if (current === 'shifts') {
     label = 'Shift chart';
@@ -261,7 +268,7 @@ export async function gameView(gid, tab, src = LOCAL_SOURCE) {
   } else {
     label = 'Stats';
     teamTable = teamStatsByPeriod({ events: res.events, periods, periodLabels, draw: r.draw, customs: r.customs, shownPlays: r.team.defaults.keyPlays });
-    table = gameTable({ players: r.players, state: res.state, stats: res.stats, owedNext, customs: r.customs, draw: r.draw });
+    table = noOwed(gameTable({ players: r.players, state: res.state, stats: res.stats, owedNext, customs: r.customs, draw: r.draw }));
     body = [
       h('h3.section-title', 'Team, by period'), renderTable(teamTable),
       h('h3.section-title', 'Players'), renderTable(table, { onRow: (row) => open(row.id) }),

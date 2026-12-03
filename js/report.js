@@ -10,6 +10,15 @@ import { mmss } from './format.js';
 
 export const SLOT_ORDER = ['LA', 'CA', 'RA', 'LM', 'CM', 'RM', 'LD', 'CD', 'RD'];
 
+/** A table without some columns (e.g. owed time, which a season doesn't track). */
+export function dropColumns(table, keys) {
+  if (!table) return table;
+  const keep = table.columns.map((c, i) => (keys.includes(c.key) ? -1 : i)).filter((i) => i >= 0);
+  if (keep.length === table.columns.length) return table;
+  const pick = (cells) => keep.map((i) => cells[i]);
+  return { ...table, columns: pick(table.columns), rows: table.rows.map((r) => ({ ...r, cells: pick(r.cells) })), total: table.total ? pick(table.total) : table.total };
+}
+
 const signed = (sec) => `${sec < 0 ? '−' : '+'}${mmss(Math.abs(sec))}`;
 const blank = (v) => (v ? String(v) : '');
 const pm = (v) => (!v ? '0' : v > 0 ? `+${v}` : `−${-v}`);

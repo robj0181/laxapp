@@ -85,3 +85,13 @@ test('team stats by period: goals count as shots, faceoffs won-lost, untracked p
   assert.deepEqual(row('Ground balls'), ['0', '1', '1']);
   assert.ok(!t.rows.some((r) => r.cells[0] === 'Saves'), 'untracked, never-logged plays are hidden');
 });
+
+test('dropColumns removes a column from header, rows and total', async () => {
+  const { dropColumns } = await import('../js/report.js');
+  const t = { columns: [{ key: 'a' }, { key: 'owed' }, { key: 'c' }], rows: [{ id: 1, cells: [1, 2, 3] }], total: ['T', 'x', 9] };
+  const d = dropColumns(t, ['owed']);
+  assert.deepEqual(d.columns.map((c) => c.key), ['a', 'c']);
+  assert.deepEqual(d.rows[0].cells, [1, 3]);
+  assert.deepEqual(d.total, ['T', 9]);
+  assert.equal(dropColumns(t, ['zzz']), t);
+});

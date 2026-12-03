@@ -3,7 +3,7 @@
 import { h, clear, setHeader, field, segmented, toggle, sheet, confirmSheet, toast } from '../ui.js';
 import {
   loadTournament, saveTournament, addGame, saveGame, deleteGame, deleteTournament, gameHasEvents,
-  saveLineup, saveLineups, emptyLineup, displayName, fullName, periodShort, setRosterEntry, getTeam,
+  saveLineup, saveLineups, emptyLineup, displayName, fullName, periodShort, setRosterEntry, getTeam, isSeason, kindWord,
 } from '../data.js';
 import {
   makeRosterLookup, tournamentColumns, countStarts, startOutliers, slotsFor,
@@ -34,15 +34,15 @@ export async function render({ params }) {
   const [id, tabParam] = params;
   const data = await loadTournament(id);
   if (!data) {
-    setHeader({ title: 'Tournament', back: '#/tournaments' });
-    return h('div.card.empty', 'This tournament no longer exists.');
+    setHeader({ title: 'Season or tournament', back: '#/tournaments' });
+    return h('div.card.empty', 'This season or tournament no longer exists.');
   }
   const { tournament } = data;
   const tab = TABS.some((t) => t.id === tabParam) ? tabParam : (data.games.length ? 'lineups' : 'games');
   setHeader({
-    title: tournament.name || 'Tournament',
+    title: tournament.name || (isSeason(tournament) ? 'Season' : 'Tournament'),
     back: '#/tournaments',
-    actions: [h('a.icon-btn', { href: `#/report/t/${tournament.id}`, 'aria-label': 'Tournament report' }, 'Report')],
+    actions: [h('a.icon-btn', { href: `#/report/t/${tournament.id}`, 'aria-label': `${isSeason(tournament) ? 'Season' : 'Tournament'} report` }, 'Report')],
   });
   data.lookup = makeRosterLookup(data);
   data.columns = tournamentColumns(tournament, data.games);
@@ -55,8 +55,8 @@ export async function render({ params }) {
 
   return h('div',
     h('p.small.muted.center', { style: { margin: '0 0 10px' } },
-      [FORMATS[tournament.format].label, dateRange(tournament.startDate, tournament.endDate), tournament.location].filter(Boolean).join(' · ')),
-    allFinal ? h('div.banner', h('span', 'Tournament complete. Back up now so its games and minutes are safe.'),
+      [isSeason(tournament) ? 'Season' : null, FORMATS[tournament.format].label, dateRange(tournament.startDate, tournament.endDate), tournament.location].filter(Boolean).join(' · ')),
+    allFinal && !isSeason(tournament) ? h('div.banner', h('span', 'Tournament complete. Back up now so its games and minutes are safe.'),
       h('button.btn.primary', { type: 'button', onclick: backupNow }, 'Back up')) : null,
     h('nav.tabs', { role: 'tablist' }, TABS.map((t) => h('a.tab', {
       href: `#/t/${tournament.id}/${t.id}`, role: 'tab', 'aria-selected': String(t.id === tab), class: t.id === tab ? 'on' : '',
@@ -96,7 +96,7 @@ function gamesTab({ tournament, games }) {
           h('button.icon-btn', { type: 'button', 'aria-label': 'Move up', disabled: i === 0, onclick: () => move(i, -1) }, '▲'),
           h('button.icon-btn', { type: 'button', 'aria-label': 'Move down', disabled: i === games.length - 1, onclick: () => move(i, 1) }, '▼')),
         h('button.icon-btn', { type: 'button', 'aria-label': `Edit ${gameLabel(g, i)}`, onclick: () => edit(g, i) }, '✎'))))
-      : h('div.card.empty', h('p', 'Add every game in the tournament: opponent, start time and field. You can reorder them later.')),
+      : h('div.card.empty', h('p', isSeason(tournament) ? 'Add the season’s games: opponent, date and time, and field. They’re kept in date order; you can reorder them.' : 'Add every game in the tournament: opponent, start time and field. You can reorder them later.')),
     h('button.btn.primary.block', { type: 'button', style: { marginTop: '12px' }, onclick: add }, '+ Add game'),
     games.length ? h('p.small.muted', 'Tap a game to check its availability, positions, goalies and starting lineups.') : null,
   );
@@ -281,7 +281,7 @@ async function autoPlan(data) {
   ]);
   if (!mode) return;
   if (mode === 'replace' && Object.keys(lineups).length
-    && !(await confirmSheet('Re-plan everything?', 'This replaces every starting lineup and goalie in this tournament.', { ok: 'Re-plan', danger: true }))) return;
+    && !(await confirmSheet('Re-plan everything?', `This replaces every starting lineup and goalie in this ${kindWord(tournament)}.`, { ok: 'Re-plan', danger: true }))) return;
   const owed = data.owed.next;
   const args = { columns, lineups, players, lookup, tournament, targets: new Set(columns.map((c) => c.key)), mode, owed };
   const plan = useLines && lines.length ? planWithLines({ ...args, lines }) : planLineups(args);
@@ -406,14 +406,16 @@ function playersTab({ tournament, players, games, owed: owedData }) {
   const nextIdx = games.findIndex((g) => g.id === nextGameId);
   const owed = nextGameId ? (owedData.before[nextGameId] || {}) : owedData.next;
   const outCount = players.filter((p) => out[p.id]).length;
+  const season = isSeason(tournament);
   return h('div',
-    h('p.small.muted', { style: { marginTop: 0 } }, 'Mark anyone out for the whole tournament here, then adjust game by game in each game’s setup. ',
-      `Owed time shown is what each player is owed going into ${nextIdx >= 0 ? gameLabel(games[nextIdx], nextIdx) : 'the next game'}; it builds up from shortfalls in finished games, and you can change it by hand.`),
+    h('p.small.muted', { style: { marginTop: 0 } }, `Mark anyone out for the whole ${kindWord(tournament)} here, then adjust game by game in each game’s setup. `,
+      season ? 'In a season each game is judged on its own: no owed time carries between games.'
+        : `Owed time shown is what each player is owed going into ${nextIdx >= 0 ? gameLabel(games[nextIdx], nextIdx) : 'the next game'}; it builds up from shortfalls in finished games, and you can change it by hand.`),
     h('div.list', players.map((p) => h('div.list-item',
       h('span.jersey', p.jersey || '–'),
       h('div.grow',
         h('div.pname', p.nickname || fullName(p)),
-        h('button.linkish', {
+        season ? null : h('button.linkish', {
           type: 'button',
           onclick: async () => {
             const v = await owedSheet(displayName(p), owed[p.id] || 0);
@@ -435,7 +437,7 @@ function playersTab({ tournament, players, games, owed: owedData }) {
           refresh();
         },
       }, out[p.id] ? 'Out' : 'In')))),
-    h('p.small.muted', `${players.length - outCount} in, ${outCount} out for the tournament.`),
+    h('p.small.muted', `${players.length - outCount} in, ${outCount} out for the ${kindWord(tournament)}.`),
   );
 }
 
@@ -473,7 +475,7 @@ function settingsTab({ tournament, games, lineups }) {
         tournament.lines = [];
         await saveLineups(Object.values(lineups).map((l) => ({ ...l, goalieId: null, formation: v === 'sixes' ? '3-2' : 'field', slots: {} })));
         await save(true);
-      }, { name: 'Format' }), 'Every game in the tournament uses this format.'),
+      }, { name: 'Format' }), `Every game in the ${kindWord(tournament)} uses this format.`),
       h('div.grid2',
         field('Players on field (incl. goalie)', num('playersOnField', 3, 12)),
         field('Number of periods', num('periods', 1, 6))),
@@ -501,14 +503,14 @@ function settingsTab({ tournament, games, lineups }) {
       onclick: async () => {
         let played = false;
         for (const g of games) if (await gameHasEvents(g.id)) played = true;
-        const ok = await confirmSheet('Delete tournament?',
+        const ok = await confirmSheet(`Delete ${kindWord(tournament)}?`,
           `Delete “${tournament.name}”, its ${games.length} game${games.length === 1 ? '' : 's'} and all plans${played ? ', including played game logs. Back up first if you might need them' : ''}?`,
           { ok: 'Delete', danger: true });
         if (!ok) return;
         await deleteTournament(tournament);
-        toast('Tournament deleted.');
+        toast(isSeason(tournament) ? 'Season deleted.' : 'Tournament deleted.');
         go('#/tournaments');
       },
-    }, 'Delete tournament'),
+    }, `Delete ${kindWord(tournament)}`),
   );
 }

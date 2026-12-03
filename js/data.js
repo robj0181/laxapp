@@ -70,8 +70,14 @@ export async function getTournaments() {
   return list.sort((a, b) => (b.startDate || '').localeCompare(a.startDate || '') || b.createdAt - a.createdAt);
 }
 
-export function newTournament(team, format = 'sixes') {
+/** A season: games on separate days. Like a tournament, except owed time never carries between games. */
+export const isSeason = (t) => !!t && t.kind === 'season';
+/** "season" or "tournament", for labels. */
+export const kindWord = (t) => (isSeason(t) ? 'season' : 'tournament');
+
+export function newTournament(team, format = 'sixes', kind = 'tournament') {
   return {
+    kind,
     name: '',
     startDate: '',
     endDate: '',
@@ -122,6 +128,15 @@ export async function addGame(tournament, game) {
     ...game,
   });
   tournament.gameIds = [...(tournament.gameIds || []), g.id];
+  if (isSeason(tournament) && g.startTime) {
+    // A season's games go in date order (games without a date stay where they are).
+    const all = await db.getAllBy('games', 'tournamentId', tournament.id);
+    const when = new Map(all.map((x) => [x.id, x.startTime || '']));
+    const ids = tournament.gameIds.filter((id) => id !== g.id);
+    const at = ids.findIndex((id) => when.get(id) && when.get(id) > g.startTime);
+    ids.splice(at < 0 ? ids.length : at, 0, g.id);
+    tournament.gameIds = ids;
+  }
   await saveTournament(tournament);
   return g;
 }

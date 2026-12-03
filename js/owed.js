@@ -66,6 +66,11 @@ export function nextUnplayedGameId(tournament, games) {
  */
 export async function tournamentOwed(data) {
   const { tournament, games, players, team } = data;
+  if (tournament.kind === 'season') {
+    // Each game of a season is a new day: nobody carries owed time into the next game.
+    const ids = (tournament.gameIds || []).filter((id) => games.some((g) => g.id === id));
+    return { ...owedChain({ gameIds: ids, edits: [], results: {} }), edits: [] };
+  }
   const lookup = makeRosterLookup(data);
   const edits = owedEdits(tournament);
   const gameIds = (tournament.gameIds || []).filter((id) => games.some((g) => g.id === id));

@@ -91,7 +91,7 @@ async function listView() {
         h('div.pname', r.ctx ? gameLabel({ opponent: r.payload?.opponent }, r.ctx.game.index) : 'Waiting for the host…'),
         h('div.psub', [r.payload?.team, r.payload?.tournament, r.gone ? 'no longer shared' : null].filter(Boolean).join(' · '))),
       h('span.small.muted', 'Open →')))),
-    tournaments.size ? h('h3.section-title', 'Tournament reports') : null,
+    tournaments.size ? h('h3.section-title', 'Season and tournament reports') : null,
     tournaments.size ? h('div.list', [...tournaments.values()].map((r) => h('a.list-item', { href: `#/view/t/${r.tournamentId}` },
       h('div.grow', h('div.pname', r.payload?.tournament || 'Tournament'), h('div.psub', 'Games shared with this phone only')),
       h('span.small.muted', 'Open →')))) : null,
@@ -233,7 +233,7 @@ function build(s) {
     h('div.cb-right'));
   const links = h('div.view-links',
     h('a.btn', { href: VIEW_SOURCE.gameHref(me.game.id) }, 'Game report'),
-    h('a.btn', { href: VIEW_SOURCE.tournamentHref(tour.id) }, 'Tournament'));
+    h('a.btn', { href: VIEW_SOURCE.tournamentHref(tour.id) }, tour.kind === 'season' ? 'Season' : 'Tournament'));
 
   if (ph === 'pre') {
     return h('div', header, statusLine(me), h('div.card.empty', 'The game hasn’t started yet.'), notesCard(), links);

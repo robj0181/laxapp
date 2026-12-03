@@ -69,6 +69,7 @@ export function buildContext(data, owed, gameId) {
   return {
     v: 1,
     tournamentId: tournament.id,
+    kind: tournament.kind === 'season' ? 'season' : 'tournament',
     format: tournament.format,
     formatSettings: tournament.formatSettings,
     tournamentAvailability: avail,
