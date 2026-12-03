@@ -90,16 +90,21 @@ export function makeRosterLookup({ tournament, players, entries }) {
       if (e && typeof e.available === 'boolean') return e.available;
       return !out[playerId];
     },
-    posOf(gameId, playerId) {
+    /**
+     * Position for one game and period (half or quarter). Overrides are kept
+     * per period in entry.positions; entry.gamePosition is the older
+     * whole-game override and still applies where a period has none.
+     */
+    posOf(gameId, playerId, period) {
       const e = byId.get(entryId(gameId, playerId));
+      if (e && period != null && e.positions && e.positions[period]) return e.positions[period];
       if (e && e.gamePosition) return e.gamePosition;
       const p = playerById.get(playerId);
       return p ? defaultPosition(p, format) : 'F';
     },
-    positionChanged(gameId, playerId) {
-      const e = byId.get(entryId(gameId, playerId));
+    positionChanged(gameId, playerId, period) {
       const p = playerById.get(playerId);
-      return !!(e && e.gamePosition && p && e.gamePosition !== defaultPosition(p, format));
+      return !!p && this.posOf(gameId, playerId, period) !== defaultPosition(p, format);
     },
   };
 }
@@ -219,7 +224,7 @@ export function planLineups(o) {
 
     // Goalie: rotate among this game's G-position players, fewest periods in net first.
     if (!lineup.goalieId) {
-      const cands = avail.filter((p) => lookup.posOf(c.gameId, p.id) === 'G');
+      const cands = avail.filter((p) => lookup.posOf(c.gameId, p.id, c.period) === 'G');
       cands.sort((a, b) =>
         (goalieStarts[a.id] || 0) - (goalieStarts[b.id] || 0) ||
         (prev && prev.goalieId === a.id ? 1 : 0) - (prev && prev.goalieId === b.id ? 1 : 0) ||
@@ -241,7 +246,7 @@ export function planLineups(o) {
     const pool = avail.filter((p) => !used.has(p.id));
     const n = players.length || 1;
     const rank = (p) => [
-      gameGoalies.has(p.id) || lookup.posOf(c.gameId, p.id) === 'G' ? 1 : 0,
+      gameGoalies.has(p.id) || lookup.posOf(c.gameId, p.id, c.period) === 'G' ? 1 : 0,
       owedFirst ? -(owed[p.id] || 0) : 0,
       fieldStarts[p.id] || 0,
       owedFirst ? 0 : -(owed[p.id] || 0),
@@ -258,14 +263,14 @@ export function planLineups(o) {
     const empty = slots.filter((s) => !lineup.slots[s]);
     // Fill the scarcest position group first so balance holds.
     const groups = [...new Set(empty.map(slotGroup))];
-    const matching = (g) => pool.filter((p) => g === 'F' || lookup.posOf(c.gameId, p.id) === g).length;
+    const matching = (g) => pool.filter((p) => g === 'F' || lookup.posOf(c.gameId, p.id, c.period) === g).length;
     groups.sort((a, b) => matching(a) - matching(b));
     for (const g of groups) {
       for (const s of empty.filter((x) => slotGroup(x) === g)) {
         const tiers = [
-          (p) => g !== 'F' && lookup.posOf(c.gameId, p.id) === g,
-          (p) => lookup.posOf(c.gameId, p.id) === 'F' || g === 'F',
-          (p) => lookup.posOf(c.gameId, p.id) !== 'G',
+          (p) => g !== 'F' && lookup.posOf(c.gameId, p.id, c.period) === g,
+          (p) => lookup.posOf(c.gameId, p.id, c.period) === 'F' || g === 'F',
+          (p) => lookup.posOf(c.gameId, p.id, c.period) !== 'G',
           () => true,
         ];
         let pick = null;
@@ -291,7 +296,7 @@ export function planLineups(o) {
 export function mismatches(lineup, gameId, lookup) {
   const out = {};
   for (const [s, pid] of Object.entries(lineup?.slots || {})) {
-    if (pid && !slotFits(lookup.posOf(gameId, pid), s)) out[s] = true;
+    if (pid && !slotFits(lookup.posOf(gameId, pid, lineup.period), s)) out[s] = true;
   }
   return out;
 }
@@ -301,7 +306,7 @@ export function balanceLabel(lineup, gameId, lookup, format) {
   const counts = { A: 0, M: 0, D: 0, F: 0 };
   for (const pid of Object.values(lineup?.slots || {})) {
     if (!pid) continue;
-    const p = lookup.posOf(gameId, pid);
+    const p = lookup.posOf(gameId, pid, lineup.period);
     if (p in counts) counts[p]++;
   }
   const parts = format === 'sixes' ? ['A', 'D'] : ['A', 'M', 'D'];
@@ -414,4 +419,19 @@ export function planWithLines(o) {
     k++;
   }
   return planLineups({ ...o, lineups: seeded, mode: 'fill' });
+}
+
+/**
+ * Roster-entry changes that set one player's position for one period of a
+ * game (null = back to the roster default). A whole-game override from an
+ * older build is first copied into every period so nothing else moves.
+ */
+export function periodPositionChanges(entry, period, pos, { periods, player, format }) {
+  const positions = { ...((entry && entry.positions) || {}) };
+  if (entry && entry.gamePosition) {
+    for (let p = 1; p <= periods; p++) if (!positions[p]) positions[p] = entry.gamePosition;
+  }
+  if (pos == null || pos === defaultPosition(player, format)) delete positions[period];
+  else positions[period] = pos;
+  return { positions, gamePosition: null };
 }

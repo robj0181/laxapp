@@ -103,10 +103,11 @@ with sync_playwright() as p:
     # Coach
     page.click('text=+ Add coach')
     page.fill('.sheet input', 'Coach Rob')
-    page.click('.sheet .seg >> text=Stats')
+    page.click('.sheet .role-chip >> text=Clock')
     page.click('.sheet button.btn.primary')
     page.wait_for_timeout(300)
     check(page.locator('.list-item:has-text("Coach Rob")').count() == 1, 'coach added')
+    check('Subs + Clock' in page.locator('.list-item:has-text("Coach Rob")').inner_text(), 'coach holds two roles (Subs + Clock)')
     # Format preset edit
     page.click('.seg >> text=Field')
     page.wait_for_timeout(200)

@@ -188,3 +188,29 @@ test('auto-plan with lines alternates Blue and Gold and fills gaps', () => {
   assert.ok(plan['G1:2'].slots.RA && plan['G1:2'].slots.RA !== 'x1', 'inactive x1 replaced');
   for (const c of columns) { assert.equal(Object.keys(plan[c.key].slots).length, 5); assert.ok(plan[c.key].goalieId); }
 });
+
+import { periodPositionChanges } from '../js/lineup.js';
+test('positions are set per game and per period', () => {
+  const t = sixes();
+  const player = players.find((p) => p.id === 'a1');
+  let entry = { id: 'G1:a1', gameId: 'G1', playerId: 'a1', ...periodPositionChanges(null, 1, 'D', { periods: 2, player, format: 'sixes' }) };
+  let lk = makeRosterLookup({ tournament: t, players, entries: [entry] });
+  assert.equal(lk.posOf('G1', 'a1', 1), 'D');
+  assert.equal(lk.posOf('G1', 'a1', 2), 'A', 'other half unchanged');
+  assert.ok(lk.positionChanged('G1', 'a1', 1));
+  assert.ok(!lk.positionChanged('G1', 'a1', 2));
+  // back to default for H1 clears it
+  entry = { ...entry, ...periodPositionChanges(entry, 1, 'A', { periods: 2, player, format: 'sixes' }) };
+  assert.deepEqual(entry.positions, {});
+  // an older whole-game override is spread across periods before one changes
+  const legacy = { id: 'G2:a1', gamePosition: 'F' };
+  const ch = periodPositionChanges(legacy, 2, 'G', { periods: 2, player, format: 'sixes' });
+  assert.deepEqual(ch, { positions: { 1: 'F', 2: 'G' }, gamePosition: null });
+  // the planner uses each period's position
+  const goalieH2 = { id: 'G1:d3', gameId: 'G1', playerId: 'd3', positions: { 2: 'G' } };
+  lk = makeRosterLookup({ tournament: t, players: players.filter((p) => !['g1', 'g2'].includes(p.id)), entries: [goalieH2] });
+  const columns = tournamentColumns(t, games).slice(0, 2);
+  const plan = planLineups({ columns, lineups: {}, players: players.filter((p) => !['g1', 'g2'].includes(p.id)), lookup: lk, tournament: t, targets: new Set(columns.map((c) => c.key)), mode: 'replace' });
+  assert.equal(plan['G1:1'].goalieId, null, 'no goalie position in H1');
+  assert.equal(plan['G1:2'].goalieId, 'd3', 'd3 is the H2 goalie');
+});

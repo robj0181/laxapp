@@ -2,20 +2,22 @@
 
 Offline-first web app (PWA) for running substitutions and playing time at lacrosse tournaments. Stage 1: single phone.
 
-**Built so far (Stage 1, steps 0–2)**
+**Built so far (Stage 1, steps 0–3)**
 - Foundation: IndexedDB storage, append-only game event log, offline service worker, JSON backup and import.
 - Settings and Roster: team, colors, coaches, format presets, playing-time settings, key-play buttons; players with first/last name, nickname, jersey and a default position per format (Goalie included).
 - Tournaments: games (add, edit, reorder), tournament availability, owed time, format settings, a lineup grid for every period of every game, per-game positions, start counts with outliers, Auto-plan, and Blue/Gold-style lines (attack, defense and midfield units set once per tournament).
 - Game setup: availability, positions for that game, goalies, starting lineup by named slot (3-2 / 2-3 or field), Suggest lineup, Copy from last game, Apply lines, templates.
 
-Positions are defaults only: any player can be put in any slot, or in goal, for a game.
+- Live Game screen: Start at the horn, game clock from timestamps (nudge ±5 s, type the exact time, stop-clock Start/Stop), optional shot clock, field tiles with shift timers (green/amber/red, pulsing when overdue), bench sorted by who is furthest behind, Next up suggestions, sub queue with GO (or one chip at a time), one-tap line changes, goalie subs, swaps, mark a player out, Undo, late-tap backdating, editable event log, automatic end of each period, a simple break screen and final minutes.
 
-Next: step 3 (live Game screen).
+Positions are defaults only: any player can be put in any slot, or in goal, for a game, and positions can differ by half.
+
+Next: step 4 (goals and key plays).
 
 ## Tests
 
-- `node --test tests/lineup.test.mjs`: lineup and Auto-plan logic.
-- `python3 tests/smoke.py .` and `python3 tests/step2.py .`: browser tests (need Playwright with Chromium).
+- `node --test tests/lineup.test.mjs tests/engine.test.mjs`: lineup, Auto-plan and time-engine logic.
+- `python3 tests/smoke.py .`, `python3 tests/step2.py .` and `python3 tests/step3.py .`: browser tests (need Playwright with Chromium; step 3 uses a simulated clock).
 
 ## Putting it on GitHub Pages (from Windows)
 

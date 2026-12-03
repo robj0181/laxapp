@@ -4,7 +4,7 @@
 import { h, clear, setHeader, field, segmented, sheet, confirmSheet, toast } from '../ui.js';
 import {
   loadTournament, saveLineup, emptyLineup, setRosterEntry, displayName, fullName, periodShort, saveGame,
-  getTemplates, saveTemplate, deleteRecord, gameHasEvents, deleteGame,
+  getTemplates, saveTemplate, deleteRecord, gameHasEvents, deleteGame, setPeriodPosition,
 } from '../data.js';
 import { get } from '../db.js';
 import {
@@ -34,7 +34,7 @@ export async function render({ params }) {
   const slots = slotsFor(tournament.format, lineup.formation, fs.playersOnField);
   const byId = new Map(players.map((p) => [p.id, p]));
   const isAvail = (pid) => lookup.isAvailable(game.id, pid);
-  const posOf = (pid) => lookup.posOf(game.id, pid);
+  const posOf = (pid) => lookup.posOf(game.id, pid, period);
   const gameLineups = Array.from({ length: fs.periods }, (_, i) => lineups[`${game.id}:${i + 1}`]).filter(Boolean);
   const startsInGame = countStarts(gameLineups).field;
 
@@ -65,7 +65,7 @@ export async function render({ params }) {
     const nk = `${game.id}:${period + 1}`;
     const next = lineups[nk];
     if (next && next.goalieId) return;
-    const other = players.find((p) => p.id !== pid && posOf(p.id) === 'G' && isAvail(p.id) && !Object.values(next?.slots || {}).includes(p.id));
+    const other = players.find((p) => p.id !== pid && lookup.posOf(game.id, p.id, period + 1) === 'G' && isAvail(p.id) && !Object.values(next?.slots || {}).includes(p.id));
     if (other) {
       await saveLineup({ ...(next || emptyLineup(tournament, game.id, period + 1)), goalieId: other.id });
       toast(`${displayName(other)} set as goalie for ${periodShort(tournament, period + 1)}.`);
@@ -174,8 +174,7 @@ export async function render({ params }) {
   };
 
   const cyclePos = async (p) => {
-    const next = nextPosition(posOf(p.id), tournament.format);
-    await setRosterEntry(game.id, p.id, { gamePosition: next === defaultPosition(p, tournament.format) ? null : next });
+    await setPeriodPosition(game.id, p, period, nextPosition(posOf(p.id), tournament.format), { periods: fs.periods, format: tournament.format });
     refresh();
   };
 
@@ -231,7 +230,7 @@ export async function render({ params }) {
         h('button.btn', { type: 'button', onclick: clearLineup }, 'Clear')),
     ),
 
-    h('h3.section-title', `Players for this game · ${availCount} available`),
+    h('h3.section-title', `Players for this game · ${availCount} available · positions for ${periodShort(tournament, period)}`),
     h('div.list', players.map((p) => {
       const avail = isAvail(p.id);
       const startsIn = gameLineups.filter((l) => Object.values(l.slots || {}).includes(p.id)).map((l) => periodShort(tournament, l.period));
@@ -243,13 +242,14 @@ export async function render({ params }) {
           h('div.psub', avail
             ? [startsIn.length ? `Starts ${startsIn.join(', ')}` : 'Not starting', inGoal.length ? `In goal ${inGoal.join(', ')}` : null].filter(Boolean).join(' · ')
             : 'Out for this game')),
-        avail ? posBadge(posOf(p.id), { changed: lookup.positionChanged(game.id, p.id), onClick: () => cyclePos(p) }) : null,
+        avail ? posBadge(posOf(p.id), { changed: lookup.positionChanged(game.id, p.id, period), onClick: () => cyclePos(p) }) : null,
         h('button.avail-btn', { type: 'button', class: avail ? 'is-in' : 'is-out', 'aria-pressed': String(avail), onclick: () => toggleAvail(p) }, avail ? 'In' : 'Out'));
     })),
-    h('p.small.muted', 'Tap a position badge to change it for this game only (a dot marks a change). The roster isn’t changed.'),
+    h('p.small.muted', `Tap a position badge to change it for ${periodShort(tournament, period)} of this game only (a dot marks a change). Pick another ${tournament.format === 'sixes' && fs.periods === 2 ? 'half' : 'period'} above to change that one. The roster isn’t changed.`),
 
     h('div.card.center', { style: { marginTop: '18px' } },
-      h('button.btn.big.block', { type: 'button', disabled: true }, 'Start game'),
-      h('p.small.muted', { style: { marginBottom: 0 } }, 'The live Game screen arrives in step 3.')),
+      h('a.btn.primary.big.block', { href: `#/live/${game.id}` },
+        game.status === 'live' ? 'Back to live game' : game.status === 'final' ? 'Game over: view minutes' : 'Go to game screen'),
+      h('p.small.muted', { style: { marginBottom: 0 } }, game.status === 'planned' ? 'The clock starts only when you tap Start at the horn.' : '')),
   );
 }

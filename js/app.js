@@ -11,8 +11,9 @@ import * as roster from './screens/roster.js';
 import * as tournaments from './screens/tournaments.js';
 import * as tournament from './screens/tournament.js';
 import * as game from './screens/game.js';
+import * as live from './screens/live.js';
 
-export const APP_VERSION = '0.2.1';
+export const APP_VERSION = '0.3.0';
 
 const ROUTES = {
   '': home,
@@ -21,6 +22,7 @@ const ROUTES = {
   tournaments,
   t: tournament,
   g: game,
+  live,
 };
 
 export const appState = {
@@ -34,6 +36,8 @@ export async function render() {
   const path = (location.hash.replace(/^#\/?/, '').split('?')[0] || '').split('/');
   const screen = ROUTES[path[0]] || home;
   const view = document.getElementById('view');
+  // Let the previous screen stop its timers (the live game's clock tick).
+  for (const s of Object.values(ROUTES)) if (s !== screen && typeof s.cleanup === 'function') s.cleanup();
   try {
     const team = await getTeam();
     applyTheme(team);

@@ -4,7 +4,7 @@ import * as db from './db.js';
 import { uuid, shortCode } from './ids.js';
 import { getDeviceId } from './events.js';
 import { withTeamDefaults, FORMATS } from './defaults.js';
-import { entryId, lineupId, defaultFormation, normalizeLineup } from './lineup.js';
+import { entryId, lineupId, defaultFormation, normalizeLineup, periodPositionChanges } from './lineup.js';
 
 export async function saveRecord(store, record) {
   const now = Date.now();
@@ -171,3 +171,31 @@ export async function getTemplates(format) {
 export const saveTemplate = (t) => saveRecord('templates', t);
 export const getLineUnits = (gameId) => db.getAllBy('lineUnits', 'gameId', gameId);
 export const saveLineUnit = (u) => saveRecord('lineUnits', u);
+
+// ---- Live game: sub queue (local only, never synced) ----
+export async function getQueue(gameId) {
+  const list = await db.getAllBy('queuedSubs', 'gameId', gameId);
+  return list.sort((a, b) => a.createdAt - b.createdAt);
+}
+export async function addQueued(item) {
+  const rec = { ...item, id: uuid(), createdAt: Date.now() };
+  await db.put('queuedSubs', rec);
+  return rec;
+}
+export const saveQueued = (item) => db.put('queuedSubs', item);
+export const deleteQueued = (id) => db.del('queuedSubs', id);
+export async function clearQueue(gameId) {
+  for (const q of await getQueue(gameId)) await db.del('queuedSubs', q.id);
+}
+
+/** The game currently live (status 'live'), if any. */
+export async function getLiveGame() {
+  const games = await db.getAll('games');
+  return games.filter((g) => g.status === 'live').sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] || null;
+}
+
+/** Set one player's position for one period of one game (null = roster default). */
+export async function setPeriodPosition(gameId, player, period, pos, { periods, format }) {
+  const existing = await db.get('rosterEntries', entryId(gameId, player.id));
+  return setRosterEntry(gameId, player.id, periodPositionChanges(existing, period, pos, { periods, player, format }));
+}

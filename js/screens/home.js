@@ -1,6 +1,6 @@
 // Home: team header and the way into every other screen.
 import { h, setHeader } from '../ui.js';
-import { getPlayers, getTournaments } from '../data.js';
+import { getPlayers, getTournaments, getLiveGame } from '../data.js';
 import { getMeta } from '../db.js';
 import { formatDateTime } from '../format.js';
 import { appState } from '../app.js';
@@ -15,7 +15,7 @@ export async function render({ team }) {
     actions: [h('a.icon-btn', { href: '#/settings', 'aria-label': 'Settings' }, '⚙︎')],
   });
 
-  const [players, lastBackupAt, tournaments] = await Promise.all([getPlayers(), getMeta('lastBackupAt'), getTournaments()]);
+  const [players, lastBackupAt, tournaments, liveGame] = await Promise.all([getPlayers(), getMeta('lastBackupAt'), getTournaments(), getLiveGame()]);
   const banners = [];
 
   if (!isStandalone() && /iPhone|iPad/.test(navigator.userAgent)) {
@@ -30,6 +30,10 @@ export async function render({ team }) {
       h('a.btn', { href: '#/settings' }, 'Back up')));
   }
 
+  if (liveGame) {
+    banners.unshift(h('a.banner.live-banner', { href: `#/live/${liveGame.id}` },
+      h('strong', `Live: ${liveGame.opponent ? `vs ${liveGame.opponent}` : 'game in progress'}`), h('span', 'Open →')));
+  }
   const latest = tournaments[0];
   return h('div',
     banners,

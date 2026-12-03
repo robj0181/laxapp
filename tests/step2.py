@@ -114,6 +114,8 @@ with sync_playwright() as p:
     page.click('tr:has-text("Dee") button.pos >> nth=0'); page.wait_for_timeout(300)
     check(page.locator('tr:has-text("Dee") button.pos').first.inner_text() == 'D', 'Dee cycles A -> D for G1')
     check('changed' in (page.locator('tr:has-text("Dee") button.pos').first.get_attribute('class') or ''), 'changed dot shown')
+    check(page.locator('tr:has-text("Dee") button.pos').nth(1).inner_text() == 'A', 'Dee still A in G1 H2 (positions are per half)')
+    check(page.locator('th.col-head').count() >= 8, 'positions grid has a column per half')
     roster_pos = js(page, '''async () => { const d = await import('./js/data.js'); return (await d.getPlayers()).find(p => p.firstName === 'Dee').defaultSixesPos; }''')
     check(roster_pos == 'A', 'roster default unchanged')
     page.click('.seg >> text=Lineups'); page.wait_for_timeout(300)

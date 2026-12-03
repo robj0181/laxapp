@@ -135,13 +135,14 @@ function colorSection(team, save) {
 function coachSection(team, save) {
   const edit = async (coach) => {
     const isNew = !coach;
-    const draft = coach ? { ...coach } : { id: uuid(), name: '', defaultRole: 'Subs' };
+    const draft = coach ? { ...coach, defaultRoles: coachRoles(coach) } : { id: uuid(), name: '', defaultRoles: ['Subs'] };
+    delete draft.defaultRole; // single role from the first build
     const result = await sheet(isNew ? 'Add coach' : 'Edit coach', (close) => {
       const name = h('input', { type: 'text', value: draft.name, placeholder: 'e.g. Coach Rob', autocomplete: 'off', maxlength: 30 });
       return [
         field('Name', name),
-        field('Default role', segmented(ROLES.map((r) => ({ value: r, label: r })), draft.defaultRole, (v) => { draft.defaultRole = v; }, { name: 'Default role' }),
-          'Pre-fills the role when this coach joins a multi-phone game (Stage 2).'),
+        field('Default roles', roleChips(draft),
+          'A coach can hold several roles, e.g. Subs + Clock. Pre-fills the roles when this coach joins a multi-phone game (Stage 2). On one phone, that phone holds every role.'),
         h('div.row.between',
           isNew ? h('span') : h('button.btn.danger', { type: 'button', onclick: () => close('delete') }, 'Delete'),
           h('div.row',
@@ -151,6 +152,7 @@ function coachSection(team, save) {
               onclick: () => {
                 draft.name = name.value.trim();
                 if (!draft.name) { name.focus(); return; }
+                if (!draft.defaultRoles.length) { toast('Pick at least one role.'); return; }
                 close('save');
               },
             }, 'Save'))),
@@ -171,10 +173,38 @@ function coachSection(team, save) {
     team.coaches.length
       ? h('div.list', team.coaches.map((c) => h('button.list-item', { type: 'button', onclick: () => edit(c) },
         h('div.grow', h('div.pname', c.name)),
-        h('span.chip', c.defaultRole))))
+        h('span.chip', coachRoles(c).join(' + ') || 'No role'))))
       : null,
     h('button.btn.block', { type: 'button', style: { marginTop: '10px' }, onclick: () => edit(null) }, '+ Add coach'),
   ];
+}
+
+/** Roles for a coach; older records stored a single defaultRole. */
+export function coachRoles(c) {
+  if (Array.isArray(c.defaultRoles)) return ROLES.filter((r) => c.defaultRoles.includes(r));
+  return c.defaultRole ? [c.defaultRole] : [];
+}
+
+/** Multi-select role buttons. Viewer is read-only, so it can't be combined with the others. */
+function roleChips(draft) {
+  const wrap = h('div.role-chips', { role: 'group', 'aria-label': 'Default roles' });
+  const draw = () => {
+    wrap.replaceChildren(...ROLES.map((r) => {
+      const on = draft.defaultRoles.includes(r);
+      return h('button.role-chip', {
+        type: 'button', class: on ? 'on' : '', 'aria-pressed': String(on),
+        onclick: () => {
+          let roles = on ? draft.defaultRoles.filter((x) => x !== r) : [...draft.defaultRoles, r];
+          if (!on && r === 'Viewer') roles = ['Viewer'];
+          else if (!on) roles = roles.filter((x) => x !== 'Viewer');
+          draft.defaultRoles = ROLES.filter((x) => roles.includes(x));
+          draw();
+        },
+      }, on ? `✓ ${r}` : r);
+    }));
+  };
+  draw();
+  return wrap;
 }
 
 // ---------------------------------------------------------------- Format presets

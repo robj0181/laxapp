@@ -10,6 +10,7 @@ import {
   slotFits, assignPlayer, planLineups, planWithLines, lineGroups, LINE_COLORS, nextPosition,
   defaultPosition,
 } from '../lineup.js';
+import { setPeriodPosition } from '../data.js';
 import { FORMATS } from '../defaults.js';
 import { mmss, parseMmss, dateRange, gameTime } from '../format.js';
 import { refresh, go } from '../app.js';
@@ -174,7 +175,7 @@ function lineupsTab(data) {
     else if (l && l.goalieId === p.id) { content = 'G'; cls = 'in gk'; }
     else if (l) {
       const slot = Object.entries(l.slots || {}).find(([, pid]) => pid === p.id);
-      if (slot) { content = slot[0]; cls = 'in'; warn = !slotFits(lookup.posOf(c.gameId, p.id), slot[0]); }
+      if (slot) { content = slot[0]; cls = 'in'; warn = !slotFits(lookup.posOf(c.gameId, p.id, c.period), slot[0]); }
     }
     return h('td', { class: c.period === 1 ? 'first' : '' }, h('button.cell', {
       type: 'button', class: cls,
@@ -193,7 +194,7 @@ function lineupsTab(data) {
     }
     const lineup = lineups[c.key] || emptyLineup(tournament, c.gameId, c.period);
     const target = await slotPickerSheet({
-      title, subtitle: gameLabel(games[gi], gi), tournament, lineup, player: p, players, position: lookup.posOf(c.gameId, p.id),
+      title, subtitle: gameLabel(games[gi], gi), tournament, lineup, player: p, players, position: lookup.posOf(c.gameId, p.id, c.period),
     });
     if (!target) return;
     const r = assignPlayer(lineup, p.id, target);
@@ -207,7 +208,7 @@ function lineupsTab(data) {
     const lineup = lineups[c.key] || emptyLineup(tournament, c.gameId, c.period);
     const pid = await playerPickerSheet({
       title: `Goalie · G${gi + 1} ${periodShort(tournament, c.period)}`, slot: 'G', lineup, players,
-      isAvailable: (id) => lookup.isAvailable(c.gameId, id), posOf: (id) => lookup.posOf(c.gameId, id),
+      isAvailable: (id) => lookup.isAvailable(c.gameId, id), posOf: (id) => lookup.posOf(c.gameId, id, c.period),
     });
     if (!pid) return;
     if (pid === 'clear') { await saveLineup({ ...lineup, goalieId: null }); refresh(); return; }
@@ -217,7 +218,7 @@ function lineupsTab(data) {
     const nextKey = `${c.gameId}:${c.period + 1}`;
     const next = lineups[nextKey];
     if (c.period < tournament.formatSettings.periods && !(next && next.goalieId)) {
-      const other = players.find((p) => p.id !== pid && lookup.posOf(c.gameId, p.id) === 'G' && lookup.isAvailable(c.gameId, p.id)
+      const other = players.find((p) => p.id !== pid && lookup.posOf(c.gameId, p.id, c.period + 1) === 'G' && lookup.isAvailable(c.gameId, p.id)
         && !Object.values(next?.slots || {}).includes(p.id));
       if (other) {
         await saveLineup({ ...(next || emptyLineup(tournament, c.gameId, c.period + 1)), goalieId: other.id });
@@ -228,28 +229,31 @@ function lineupsTab(data) {
   }
 }
 
-// Positions for each game (defaults from the roster; never saved back to it).
-function positionGrid({ tournament, games, players, lookup }) {
+// Positions for each game and period (defaults from the roster; never saved back to it).
+function positionGrid({ tournament, games, players, lookup, columns }) {
   return h('div',
     h('div.grid-wrap', h('table.plan.pos-grid',
-      h('thead', h('tr', h('th.sticky', 'Player'), games.map((g, i) => h('th.game-head', h('a', { href: `#/g/${g.id}` }, `G${i + 1}`), g.opponent ? h('span.opp', g.opponent) : null)))),
+      h('thead',
+        h('tr', h('th.sticky', { rowspan: 2 }, 'Player'), games.map((g, i) => h('th.game-head', { colspan: tournament.formatSettings.periods },
+          h('a', { href: `#/g/${g.id}` }, `G${i + 1}`), g.opponent ? h('span.opp', g.opponent) : null))),
+        h('tr', columns.map((c) => h('th.col-head', { class: c.period === 1 ? 'first' : '' }, periodShort(tournament, c.period))))),
       h('tbody', players.map((p) => h('tr',
         h('th.sticky.pcell', { scope: 'row' }, h('span.pj', jersey(p)), ' ', h('span.pn', displayName(p))),
-        games.map((g) => {
-          const avail = lookup.isAvailable(g.id, p.id);
-          const pos = lookup.posOf(g.id, p.id);
-          return h('td', avail
+        columns.map((c) => {
+          const avail = lookup.isAvailable(c.gameId, p.id);
+          const pos = lookup.posOf(c.gameId, p.id, c.period);
+          return h('td', { class: c.period === 1 ? 'first' : '' }, avail
             ? posBadge(pos, {
-              changed: lookup.positionChanged(g.id, p.id),
+              changed: lookup.positionChanged(c.gameId, p.id, c.period),
               onClick: async () => {
-                const next = nextPosition(pos, tournament.format);
-                await setRosterEntry(g.id, p.id, { gamePosition: next === defaultPosition(p, tournament.format) ? null : next });
+                await setPeriodPosition(c.gameId, p, c.period, nextPosition(pos, tournament.format),
+                  { periods: tournament.formatSettings.periods, format: tournament.format });
                 refresh();
               },
             })
             : h('span.muted.small', 'out'));
         })))))),
-    h('p.small.muted', 'Tap a badge to change that player’s position for one game: ',
+    h('p.small.muted', 'Tap a badge to change that player’s position for one ', periodWord(tournament), ' of one game: ',
       tournament.format === 'sixes' ? 'Attack → Defense → Goalie → Flex.' : 'Attack → Midfield → Defense → Goalie → Flex.',
       ' A dot means it differs from the roster default. The roster isn’t changed.'));
 }
@@ -257,7 +261,7 @@ function positionGrid({ tournament, games, players, lookup }) {
 async function autoPlan(data) {
   const { tournament, players, lineups, lookup, columns } = data;
   const lines = tournament.lines || [];
-  const noGoalies = !players.some((p) => data.games.some((g) => lookup.posOf(g.id, p.id) === 'G'));
+  const noGoalies = !players.some((p) => columns.some((c) => lookup.posOf(c.gameId, p.id, c.period) === 'G'));
   let useLines = lines.length > 0;
   const mode = await sheet('Auto-plan', (close) => [
     h('p.sheet-msg', 'Fills every period of every game, rotating starts evenly and keeping your attack/defense balance. Goalies rotate among players whose position is Goalie.'),

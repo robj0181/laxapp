@@ -1,0 +1,815 @@
+// Live Game screen (single phone holds every role).
+// Everything shown is computed from the event log by js/engine.js; the screen
+// only writes events. Timers update in place 4 times a second; the layout is
+// rebuilt only when something structural changes, so taps aren't lost.
+import { h, clear, setHeader, field, sheet, confirmSheet, toast } from '../ui.js';
+import {
+  loadTournament, saveGame, displayName, periodShort, getQueue, addQueued, saveQueued, deleteQueued, clearQueue,
+} from '../data.js';
+import { get as dbGet } from '../db.js';
+import { appendEvent, amendEvent, voidEvent, getGameEvents, resolveEvents } from '../events.js';
+import { clockAt, computeGame, shiftColor, benchOrder, nextUp, lastUndoable } from '../engine.js';
+import {
+  makeRosterLookup, slotsFor, slotGroup, slotFits, normalizeLineup, lineGroups,
+} from '../lineup.js';
+import { mmss, parseMmss } from '../format.js';
+import { uuid } from '../ids.js';
+import { go } from '../app.js';
+import { jersey, gameLabel, posBadge } from './common.js';
+
+let ctx = null;
+
+export function cleanup() {
+  if (!ctx) return;
+  clearInterval(ctx.timer);
+  document.removeEventListener('visibilitychange', ctx.onVisible);
+  if (ctx.wakeLock) ctx.wakeLock.release().catch(() => {});
+  ctx = null;
+}
+
+export async function render({ params }) {
+  cleanup();
+  const game = await dbGet('games', params[0]);
+  if (!game) {
+    setHeader({ title: 'Game', back: '#/tournaments' });
+    return h('div.card.empty', 'This game no longer exists.');
+  }
+  const data = await loadTournament(game.tournamentId);
+  const { tournament, games, players, team } = data;
+  const gi = games.findIndex((g) => g.id === game.id);
+  const lookup = makeRosterLookup(data);
+  const fs = tournament.formatSettings;
+  const root = h('div.live');
+  ctx = {
+    game, data, tournament, players, team, gi, lookup, fs, root,
+    L: game.periodLengthSec, periods: fs.periods,
+    byId: new Map(players.map((p) => [p.id, p])),
+    posOf: (id) => lookup.posOf(game.id, id, 1),
+    selected: null,
+    updaters: [],
+    lastBuild: 0,
+    lastTouch: 0,
+    structKey: '',
+    shotHidden: readPref('shotHidden', false),
+  };
+  setHeader({
+    title: gameLabel(game, gi),
+    back: `#/g/${game.id}`,
+    actions: [h('button.icon-btn', { type: 'button', 'aria-label': 'More', onclick: menu }, '⋯')],
+  });
+  root.addEventListener('pointerdown', () => { if (ctx) ctx.lastTouch = Date.now(); }, true);
+  await reload();
+  ctx.timer = setInterval(tick, 250);
+  ctx.onVisible = () => { if (document.visibilityState === 'visible') { keepAwake(); tick(); } };
+  document.addEventListener('visibilitychange', ctx.onVisible);
+  keepAwake();
+  return root;
+}
+
+// ---------------------------------------------------------------- data
+
+async function reload() {
+  if (!ctx) return;
+  const c = ctx;
+  const [raw, queue, data] = await Promise.all([getGameEvents(c.game.id), getQueue(c.game.id), loadTournament(c.game.tournamentId)]);
+  if (ctx !== c) return;
+  c.raw = raw;
+  c.events = resolveEvents(raw);
+  c.queue = queue;
+  c.data = data;
+  c.lookup = makeRosterLookup(data);
+  c.posOf = (id) => c.lookup.posOf(c.game.id, id, c.period || 1);
+  c.game = data.games.find((g) => g.id === c.game.id) || c.game;
+  c.designatedGoalies = new Set(Object.values(data.lineups).filter((l) => l.gameId === c.game.id && l.goalieId).map((l) => l.goalieId));
+  build();
+}
+
+function compute(now = Date.now()) {
+  const c = ctx;
+  const clock = clockAt(c.events, { L: c.L, periods: c.periods }, now);
+  return computeGame({
+    events: c.events,
+    clock,
+    players: c.players,
+    isAvailableBase: (id) => c.lookup.isAvailable(c.game.id, id),
+    designatedGoalies: c.designatedGoalies,
+    owed: c.tournament.owedAdjustments || {},
+    settings: c.team.defaults,
+  });
+}
+
+const write = (kind, payload) => appendEvent(ctx.game.id, kind, payload);
+
+// ---------------------------------------------------------------- tick
+
+function tick() {
+  if (!ctx) return;
+  const s = compute();
+  // The period ends on its own at 0:00 (once).
+  if (s.clock.phase === 'live' && s.clock.remaining <= 0 && !ctx.ending) {
+    ctx.ending = true;
+    endPeriod(s, false).finally(() => { if (ctx) ctx.ending = false; });
+    return;
+  }
+  const key = structureKey(s);
+  const touchedRecently = Date.now() - ctx.lastTouch < 700;
+  const stale = Date.now() - ctx.lastBuild > 30000;
+  if (key !== ctx.structKey && !touchedRecently && (key.split('#')[0] !== ctx.structKey.split('#')[0] || stale)) {
+    build(s);
+    return;
+  }
+  for (const u of ctx.updaters) u(s);
+}
+
+/** What the layout depends on. Bench order (after '#') only re-sorts every 30 s. */
+function structureKey(s) {
+  const c = ctx;
+  const bench = benchIds(s);
+  const pairs = s.clock.phase === 'live' ? suggestions(s, bench) : [];
+  const flags = [...s.players.values()].map((p) => `${p.id}:${p.flag === 'red' || p.flag === 'amber' ? p.flag : ''}`).join(',');
+  return [s.clock.phase, s.clock.period, s.clock.running, JSON.stringify(s.onField), c.queue.map((q) => q.id).join(','),
+    pairs.map((p) => p.in + p.out).join(','), flags, c.selected ? c.selected.id : ''].join('|')
+    + '#' + benchOrder(s, bench).join(',');
+}
+
+function benchIds(s) {
+  const on = new Set(Object.values(s.onField));
+  return ctx.players.filter((p) => !on.has(p.id) && s.players.get(p.id)?.availableNow).map((p) => p.id);
+}
+
+function suggestions(s, bench) {
+  const queued = new Set(ctx.queue.flatMap((q) => [q.playerIn, q.playerOut]).filter(Boolean));
+  return nextUp(s, { benchIds: bench, posOf: ctx.posOf, rotation: ctx.team.defaults.rotation, queued, max: 3 });
+}
+
+// ---------------------------------------------------------------- build
+
+function build(state) {
+  const c = ctx;
+  if (!c) return;
+  const s = state || compute();
+  c.period = s.clock.period || 1;
+  c.updaters = [];
+  c.lastBuild = Date.now();
+  c.structKey = structureKey(s);
+  const ph = s.clock.phase;
+  const view = ph === 'pre' ? preGame(s)
+    : ph === 'live' ? liveView(s)
+      : ph === 'break' ? breakView(s)
+        : finalView(s);
+  clear(c.root).append(view);
+  for (const u of c.updaters) u(s);
+}
+
+function periodLabel(p) {
+  return periodShort(ctx.tournament, p);
+}
+
+function score() {
+  const goals = ctx.events.filter((e) => e.kind === 'stat');
+  return { us: goals.filter((e) => e.type === 'goal').length, them: goals.filter((e) => e.type === 'oppGoal').length };
+}
+
+// ---- header with clock
+function clockBar(s) {
+  const c = ctx;
+  const sc = score();
+  const clockBtn = h('button.big-clock', { type: 'button', onclick: clockSheet, 'aria-label': 'Game clock. Tap to adjust.' });
+  c.updaters.push((st) => {
+    clockBtn.textContent = mmss(Math.ceil(st.clock.remaining));
+    clockBtn.classList.toggle('stopped', st.clock.phase === 'live' && !st.clock.running);
+  });
+  const parts = [
+    h('div.cb-left', h('div.cb-period', periodLabel(s.clock.period || 1)), h('div.cb-score', `${sc.us}–${sc.them}`)),
+    clockBtn,
+  ];
+  const right = h('div.cb-right');
+  if (c.fs.clockMode === 'stop' && s.clock.phase === 'live') {
+    right.append(h('button.btn.stopstart', {
+      type: 'button', class: s.clock.running ? 'danger' : 'primary',
+      onclick: async () => {
+        const st = compute();
+        await write('clock', { type: st.clock.running ? 'stop' : 'start', period: st.clock.period, gameClock: r1(st.clock.remaining) });
+        await reload();
+      },
+    }, s.clock.running ? 'Stop' : 'Start'));
+  }
+  if (c.fs.shotClockOn && s.clock.phase === 'live' && !c.shotHidden) {
+    const shotBtn = h('button.shot', { type: 'button', 'aria-label': 'Shot clock. Tap to reset.' });
+    c.updaters.push((st) => {
+      const left = st.clock.shotT == null ? c.fs.shotClockSec : Math.max(0, c.fs.shotClockSec - (st.clock.T - st.clock.shotT));
+      shotBtn.textContent = String(Math.ceil(left));
+      shotBtn.classList.toggle('expired', st.clock.shotT != null && left <= 0);
+    });
+    shotBtn.addEventListener('click', async () => {
+      const st = compute();
+      await write('clock', { type: 'shotReset', period: st.clock.period, gameClock: r1(st.clock.remaining) });
+      await reload();
+    });
+    right.append(h('div.shot-wrap', h('span.small', 'Shot'), shotBtn,
+      h('button.shot-hide', { type: 'button', 'aria-label': 'Hide shot clock', onclick: () => { c.shotHidden = true; writePref('shotHidden', true); build(); } }, '×')));
+  }
+  return h('div.clockbar', parts, right);
+}
+
+// ---- pre-game
+function preGame() {
+  const c = ctx;
+  const plan = planFor(1);
+  const missing = missingInPlan(plan);
+  return h('div',
+    clockBar({ clock: { period: 1, phase: 'pre', remaining: c.L } }),
+    h('div.card.stack', { style: { marginTop: '12px' } },
+      h('h3', `${periodLabel(1)} starting lineup`),
+      lineupPreview(plan),
+      missing ? h('div.warnbox', missing) : null,
+      h('a.btn.block', { href: `#/g/${c.game.id}` }, 'Edit lineup in Game setup')),
+    h('button.btn.primary.block.go-big', { type: 'button', onclick: () => startPeriod(1) }, `Start ${periodLabel(1)} at the horn`),
+    h('p.small.muted.center', 'Tap the moment the game clock starts. The clock runs from then on, even if the phone locks.'),
+  );
+}
+
+function planFor(p) {
+  const c = ctx;
+  const l = c.data.lineups[`${c.game.id}:${p}`];
+  return normalizeLineup(l || { gameId: c.game.id, period: p, goalieId: null, formation: c.tournament.format === 'sixes' ? '3-2' : 'field', slots: {} }, c.tournament.format);
+}
+
+function missingInPlan(plan) {
+  const c = ctx;
+  const slots = slotsFor(c.tournament.format, plan.formation, c.fs.playersOnField);
+  const open = slots.filter((s) => !plan.slots?.[s]);
+  const parts = [];
+  if (!plan.goalieId) parts.push('no goalie');
+  if (open.length) parts.push(`${open.length} open spot${open.length === 1 ? '' : 's'} (${open.join(', ')})`);
+  return parts.length ? `This lineup has ${parts.join(' and ')}. You can still start and fill spots with subs.` : null;
+}
+
+function lineupPreview(plan) {
+  const c = ctx;
+  const slots = slotsFor(c.tournament.format, plan.formation, c.fs.playersOnField);
+  const name = (id) => (id ? `${jersey(c.byId.get(id))} ${displayName(c.byId.get(id) || {})}` : 'open');
+  return h('div.preview', [...slots, 'G'].map((s) => h('div.preview-row', h('b', s === 'G' ? 'Goalie' : s), h('span', name(s === 'G' ? plan.goalieId : plan.slots?.[s])))));
+}
+
+async function startPeriod(p, carryOver = null) {
+  const c = ctx;
+  await reload(); // latest plan
+  const plan = planFor(p);
+  const batchId = uuid();
+  const slots = slotsFor(c.tournament.format, plan.formation, c.fs.playersOnField);
+  let lineup = { goalieId: plan.goalieId, slots: { ...plan.slots } };
+  const planned = plan.goalieId || Object.keys(plan.slots || {}).length;
+  if (!planned && carryOver) lineup = carryOver;
+  // Anyone marked out mid-game stays off.
+  const s = compute();
+  const ok = (id) => id && s.players.get(id)?.availableNow;
+  await write('clock', { type: 'periodStart', period: p, gameClock: c.L, batchId });
+  if (ok(lineup.goalieId)) await write('sub', { period: p, gameClock: c.L, playerIn: lineup.goalieId, playerOut: null, slot: 'G', batchId });
+  for (const slot of slots) {
+    const id = lineup.slots[slot];
+    if (ok(id) && id !== lineup.goalieId) await write('sub', { period: p, gameClock: c.L, playerIn: id, playerOut: null, slot, batchId });
+  }
+  if (c.game.status !== 'live') await saveGame({ ...c.game, status: 'live' });
+  await reload();
+  toast(`${periodLabel(p)} started.`);
+}
+
+// ---- live
+function liveView(s) {
+  const c = ctx;
+  const slots = slotsFor(c.tournament.format, c.tournament.format === 'sixes' ? '3-2' : 'field', c.fs.playersOnField);
+  const rows = ['A', 'M', 'D', 'F'].map((g) => slots.filter((x) => slotGroup(x) === g)).filter((r) => r.length);
+  const bench = benchOrder(s, benchIds(s));
+  const pairs = suggestions(s, benchIds(s));
+  const queuedIds = new Set(c.queue.flatMap((q) => [q.playerIn, q.playerOut]).filter(Boolean));
+  const outPlayers = c.players.filter((p) => !s.players.get(p.id)?.availableNow);
+  const lines = c.tournament.lines || [];
+
+  return h('div',
+    clockBar(s),
+    h('div.balance.small.muted', balanceText(s)),
+    h('div.field-area', rows.map((r) => h('div.field-row', r.map((slot) => fieldTile(slot, s.onField[slot], queuedIds)))),
+      h('div.field-row', fieldTile('G', s.onField.G, queuedIds))),
+    h('div.nextup', h('span.nu-label', 'Next up'),
+      pairs.length
+        ? pairs.map((p) => h('button.nu-chip', { type: 'button', onclick: () => queuePair(p.in, p.out, p.slot) },
+          h('span.in', `${jersey(c.byId.get(p.in))} ${displayName(c.byId.get(p.in))}`), ' for ',
+          h('span.out', `${jersey(c.byId.get(p.out))} ${displayName(c.byId.get(p.out))}`)))
+        : h('span.small.muted', 'Nobody is due yet.')),
+    lines.length ? h('div.line-btns', lines.flatMap((line) => lineGroups(c.tournament.format).map((g) => h('button.line-btn', {
+      type: 'button', onclick: () => queueLine(line, g, s),
+    }, h('span.line-dot', { style: { background: line.color } }), `${line.name} ${g.label}`)))) : null,
+    h('h3.section-title', `Bench · ${bench.length}`),
+    h('div.bench-grid', bench.map((id) => benchTile(id, queuedIds))),
+    outPlayers.length ? h('p.small.muted', `Out: ${outPlayers.map((p) => `${jersey(p)} ${displayName(p)}`).join(', ')}. Long-press a player to mark them out or back in.`) : h('p.small.muted', 'Long-press a player to mark them out (injured) or back in.'),
+    h('div.bottom-spacer'),
+    bottomBar(),
+  );
+}
+
+function balanceText(s) {
+  const c = ctx;
+  const counts = { A: 0, M: 0, D: 0, F: 0, G: 0 };
+  for (const [slot, id] of Object.entries(s.onField)) {
+    if (slot === 'G') continue;
+    const p = c.posOf(id);
+    counts[p in counts ? p : 'F']++;
+  }
+  const parts = c.tournament.format === 'sixes' ? ['A', 'D'] : ['A', 'M', 'D'];
+  let t = parts.map((k) => `${counts[k]}${k}`).join(' / ');
+  if (counts.F) t += ` / ${counts.F} Flex`;
+  if (counts.G) t += ` / ${counts.G} G in field`;
+  return `On field: ${t}`;
+}
+
+function fieldTile(slot, id, queuedIds) {
+  const c = ctx;
+  const p = id ? c.byId.get(id) : null;
+  if (!p) {
+    const el = h('button.ftile.empty', { type: 'button' }, h('span.ft-slot', slot === 'G' ? 'Goalie' : slot), h('span.ft-open', 'Empty'));
+    el.addEventListener('click', () => tapEmptySlot(slot));
+    return el;
+  }
+  const timer = h('span.ft-timer');
+  const total = h('span.ft-total');
+  const ahead = h('span.ft-ahead');
+  const warn = slot !== 'G' && !slotFits(c.posOf(id), slot);
+  const el = h('button.ftile', {
+    type: 'button',
+    class: `${slot === 'G' ? 'goalie' : ''} ${queuedIds.has(id) ? 'queued' : ''} ${c.selected?.id === id ? 'sel' : ''}`,
+    'aria-label': `${slot} ${displayName(p)}`,
+  },
+  h('span.ft-top', h('span.ft-slot', slot === 'G' ? 'G' : slot, warn ? h('span.warn-mark', ' ⚠') : null), posBadge(c.posOf(id))),
+  h('span.ft-jersey', jersey(p)),
+  h('span.ft-name', displayName(p)),
+  timer,
+  h('span.ft-sub', total, ahead));
+  c.updaters.push((s) => {
+    const pt = s.players.get(id);
+    if (!pt) return;
+    timer.textContent = mmss(pt.shiftLen);
+    const col = slot === 'G' ? 'goalie' : shiftColor(pt.shiftLen, c.team.defaults.rotation);
+    timer.className = `ft-timer ${col}`;
+    el.classList.toggle('overdue', col === 'red');
+    total.textContent = slot === 'G' ? `${mmss(pt.goalieNow)} in goal` : `${mmss(pt.fieldNow)} total`;
+    ahead.textContent = pt.flag === 'ahead' ? ` +${mmss(-pt.deficit)}` : pt.flag === 'amber' || pt.flag === 'red' ? ` −${mmss(pt.deficit)}` : '';
+    ahead.className = `ft-ahead ${pt.flag || ''}`;
+  });
+  pressable(el, () => tapPlayer(id, 'field'), () => playerSheet(id));
+  return el;
+}
+
+function benchTile(id, queuedIds) {
+  const c = ctx;
+  const p = c.byId.get(id);
+  const rest = h('span.bt-rest');
+  const total = h('span.bt-total');
+  const badge = h('span.bt-badge');
+  const owed = (c.tournament.owedAdjustments || {})[id];
+  const el = h('button.btile', {
+    type: 'button',
+    class: `${queuedIds.has(id) ? 'queued' : ''} ${c.selected?.id === id ? 'sel' : ''}`,
+    'aria-label': displayName(p),
+  },
+  h('span.bt-top', h('span.bt-jersey', jersey(p)), posBadge(c.posOf(id))),
+  h('span.bt-name', displayName(p)),
+  h('span.bt-line', rest),
+  h('span.bt-line', total, owed ? h('span.bt-owed', ` · owed ${mmss(owed)}`) : null),
+  badge);
+  c.updaters.push((s) => {
+    const pt = s.players.get(id);
+    if (!pt) return;
+    rest.textContent = pt.restLen == null ? 'Not in yet' : `Rest ${mmss(pt.restLen)}`;
+    total.textContent = `${mmss(pt.fieldNow)} total${pt.goalieNow ? ` · ${mmss(pt.goalieNow)} G` : ''}`;
+    badge.textContent = pt.flag === 'red' || pt.flag === 'amber' ? `−${mmss(pt.deficit)}` : pt.flag === 'ahead' ? `+${mmss(-pt.deficit)}` : '';
+    badge.className = `bt-badge ${pt.flag || ''}`;
+    el.classList.toggle('flag-red', pt.flag === 'red');
+    el.classList.toggle('flag-amber', pt.flag === 'amber');
+  });
+  pressable(el, () => tapPlayer(id, 'bench'), () => playerSheet(id));
+  return el;
+}
+
+function bottomBar() {
+  const c = ctx;
+  return h('div.bottom-bar',
+    h('div.queue-row',
+      h('div.queue-chips', c.queue.length
+        ? c.queue.map((q) => queueChip(q))
+        : h('span.small.muted.q-hint', 'Tap a bench player, then the player they replace.')),
+      h('button.go', { type: 'button', disabled: !c.queue.length, onclick: () => activate(c.queue) }, 'GO')),
+    h('div.action-row',
+      h('button.btn', { type: 'button', onclick: undo }, '↶ Undo'),
+      h('button.btn', { type: 'button', onclick: eventLog }, 'Log'),
+      h('span.small.muted.grow.center', 'Goal buttons: step 4')),
+  );
+}
+
+function queueChip(q) {
+  const c = ctx;
+  const pin = c.byId.get(q.playerIn);
+  const pout = q.playerOut ? c.byId.get(q.playerOut) : null;
+  const s = compute();
+  const slot = q.playerOut ? Object.entries(s.onField).find(([, id]) => id === q.playerOut)?.[0] : q.slot;
+  const warn = slot && slot !== 'G' && !slotFits(c.posOf(q.playerIn), slot);
+  const chip = h('div.qchip',
+    h('button.q-main', { type: 'button', 'aria-label': `Activate ${displayName(pin)} in now` },
+      h('span.in', jersey(pin), ' ', displayName(pin)), ' → ',
+      h('span.out', pout ? `${jersey(pout)} ${displayName(pout)}` : `${slot || 'open'}`),
+      warn ? h('span.warn-mark', ' ⚠') : null),
+    h('button.q-x', { type: 'button', 'aria-label': 'Cancel this sub', onclick: async () => { await deleteQueued(q.id); await reload(); } }, '×'));
+  pressable(chip.firstChild, () => activate([q]), () => editQueued(q));
+  return chip;
+}
+
+// ---- break and final
+function breakView(s) {
+  const c = ctx;
+  const next = s.clock.period + 1;
+  const plan = planFor(next);
+  const lastOn = onFieldAtEnd(s, s.clock.period);
+  const planned = plan.goalieId || Object.keys(plan.slots || {}).length;
+  return h('div',
+    clockBar(s),
+    h('div.card.stack', { style: { marginTop: '12px' } },
+      h('h3', `End of ${periodLabel(s.clock.period)}`),
+      minutesTable(s, true),
+      h('p.small.muted', 'The full halftime screen with a suggested lineup comes in step 5.')),
+    c.queue.length ? h('div.card.stack', { style: { marginTop: '10px' } },
+      h('strong', `${c.queue.length} sub${c.queue.length === 1 ? '' : 's'} still queued`),
+      h('div.row',
+        h('button.btn', { type: 'button', onclick: async () => { await clearQueue(c.game.id); await reload(); } }, 'Clear them'),
+        h('span.small.muted', 'or keep them for the next period.'))) : null,
+    h('div.card.stack', { style: { marginTop: '10px' } },
+      h('h3', `${periodLabel(next)} lineup`),
+      planned ? lineupPreview(plan) : h('p.small.muted', 'No lineup planned for this period, so the players on the field at the end stay on.'),
+      planned ? (missingInPlan(plan) ? h('div.warnbox', missingInPlan(plan)) : null) : null,
+      h('a.btn.block', { href: `#/g/${c.game.id}` }, 'Edit lineup in Game setup')),
+    h('button.btn.primary.block.go-big', { type: 'button', onclick: () => startPeriod(next, lastOn) }, `Start ${periodLabel(next)} at the horn`),
+  );
+}
+
+function onFieldAtEnd(s, period) {
+  const end = period * ctx.L;
+  const out = { goalieId: null, slots: {} };
+  for (const p of s.players.values()) {
+    const sh = p.shifts.find((x) => Math.abs(x.end - end) < 0.5 && x.period === period);
+    if (!sh) continue;
+    if (sh.slot === 'G') out.goalieId = p.id; else out.slots[sh.slot] = p.id;
+  }
+  return out;
+}
+
+function finalView(s) {
+  const c = ctx;
+  if (c.game.status !== 'final') saveGame({ ...c.game, status: 'final' }).then(() => { if (ctx) ctx.game.status = 'final'; });
+  const sc = score();
+  return h('div',
+    h('div.card.center', { style: { marginTop: '8px' } }, h('div.small.muted', 'Final'), h('div.final-score', `${sc.us}–${sc.them}`)),
+    h('div.card.stack', { style: { marginTop: '10px' } }, h('h3', 'Minutes'), minutesTable(s, false)),
+    h('p.small.muted', 'The full Summary with stats and sharing comes in step 5. Back up from Settings after each game.'),
+    h('div.row', { style: { marginTop: '10px' } },
+      h('a.btn.grow', { href: `#/t/${c.tournament.id}/games` }, 'Tournament'),
+      h('button.btn.grow', { type: 'button', onclick: eventLog }, 'Event log')),
+  );
+}
+
+function minutesTable(s, withPar) {
+  const c = ctx;
+  const rows = c.players.filter((p) => {
+    const t = s.players.get(p.id);
+    return t && (t.fieldNow || t.goalieNow || t.availableNow);
+  });
+  return h('div.table-wrap', h('table',
+    h('thead', h('tr', ['#', 'Player', 'Field', 'Goal', 'Shifts', withPar ? 'vs par' : null].filter(Boolean).map((x) => h('th', x)))),
+    h('tbody', rows.map((p) => {
+      const t = s.players.get(p.id);
+      const shifts = t.shifts.filter((x) => !x.goalie).length;
+      return h('tr',
+        h('td', p.jersey || ''), h('td', displayName(p)), h('td.mono', mmss(t.fieldNow)), h('td.mono', t.goalieNow ? mmss(t.goalieNow) : ''),
+        h('td.mono', String(shifts)),
+        withPar ? h('td.mono', { class: t.flag || '' }, t.par == null ? '—' : `${t.deficit > 0 ? '−' : '+'}${mmss(Math.abs(t.deficit))}`) : null);
+    }))));
+}
+
+// ---------------------------------------------------------------- interactions
+
+function tapPlayer(id, where) {
+  const c = ctx;
+  if (c.queue.some((q) => q.playerIn === id || q.playerOut === id)) {
+    toast('Already in a queued sub. Long-press its chip to change it.');
+    return;
+  }
+  const sel = c.selected;
+  if (!sel) { c.selected = { id, where }; build(); return; }
+  if (sel.id === id) { c.selected = null; build(); return; }
+  if (sel.where === 'bench' && where === 'field') { c.selected = null; queuePair(sel.id, id); return; }
+  if (sel.where === 'field' && where === 'bench') { c.selected = null; queuePair(id, sel.id); return; }
+  if (sel.where === 'field' && where === 'field') { c.selected = null; swap(sel.id, id); return; }
+  c.selected = { id, where }; // bench then bench: switch selection
+  build();
+}
+
+async function tapEmptySlot(slot) {
+  const c = ctx;
+  if (c.selected?.where === 'bench') {
+    const id = c.selected.id;
+    c.selected = null;
+    await addQueued({ gameId: c.game.id, playerIn: id, playerOut: null, slot });
+    await reload();
+  } else {
+    toast('Tap a bench player first, then this empty spot.');
+  }
+}
+
+async function queuePair(inId, outId, slot = null) {
+  const c = ctx;
+  if (c.queue.some((q) => [q.playerIn, q.playerOut].includes(inId) || [q.playerIn, q.playerOut].includes(outId))) {
+    toast('One of those players is already in a queued sub.');
+    return;
+  }
+  await addQueued({ gameId: c.game.id, playerIn: inId, playerOut: outId, slot });
+  await reload();
+}
+
+async function queueLine(line, group, s) {
+  const c = ctx;
+  const unit = (line.units || {})[group.group] || {};
+  const slots = slotsFor(c.tournament.format, c.tournament.format === 'sixes' ? '3-2' : 'field', c.fs.playersOnField).filter((x) => slotGroup(x) === group.group);
+  const busy = new Set(c.queue.flatMap((q) => [q.playerIn, q.playerOut]).filter(Boolean));
+  const onField = new Set(Object.values(s.onField));
+  let added = 0;
+  const skipped = [];
+  for (const slot of slots) {
+    const inId = unit[slot];
+    if (!inId) continue;
+    const outId = s.onField[slot] || null;
+    if (outId === inId) continue;
+    if (onField.has(inId) || busy.has(inId) || (outId && busy.has(outId)) || !s.players.get(inId)?.availableNow) { skipped.push(inId); continue; }
+    await addQueued({ gameId: c.game.id, playerIn: inId, playerOut: outId, slot });
+    busy.add(inId); if (outId) busy.add(outId);
+    added++;
+  }
+  await reload();
+  const names = skipped.map((id) => displayName(c.byId.get(id) || {})).join(', ');
+  toast(added
+    ? `${line.name} ${group.label.toLowerCase()} queued (${added}). Tap GO at the change.${names ? ` Skipped: ${names}.` : ''}`
+    : `Nothing to queue: ${line.name} ${group.label.toLowerCase()} is already on${names ? ` or unavailable (${names})` : ''}.`, { ms: 4500 });
+}
+
+async function swap(a, b) {
+  const s = compute();
+  const sa = Object.entries(s.onField).find(([, id]) => id === a)?.[0];
+  const sb = Object.entries(s.onField).find(([, id]) => id === b)?.[0];
+  if (!sa || !sb) return;
+  if (sa === 'G' || sb === 'G') { toast('To change the goalie, queue a sub into the goalie tile.'); build(); return; }
+  await write('slotChange', { period: s.clock.period, gameClock: r1(s.clock.remaining), assignments: { [sa]: b, [sb]: a }, batchId: uuid() });
+  await reload();
+  toast(`Swapped ${sa} and ${sb}. Playing time is unchanged.`);
+}
+
+async function activate(items) {
+  const c = ctx;
+  if (!items.length) return;
+  const s = compute();
+  if (s.clock.phase !== 'live') { toast('Start the period first.'); return; }
+  const batchId = uuid();
+  const written = [];
+  const now = Date.now();
+  for (const q of items) {
+    const slot = q.playerOut ? Object.entries(s.onField).find(([, id]) => id === q.playerOut)?.[0] : q.slot;
+    const inOnField = Object.values(s.onField).includes(q.playerIn);
+    if (!slot || inOnField || (!q.playerOut && s.onField[slot])) {
+      toast(`Skipped ${displayName(c.byId.get(q.playerIn) || {})}: the field changed since it was queued.`);
+      await deleteQueued(q.id);
+      continue;
+    }
+    written.push(await write('sub', {
+      period: s.clock.period, gameClock: r1(s.clock.remaining), playerIn: q.playerIn, playerOut: q.playerOut || null, slot,
+      queuedAt: q.createdAt, activatedAt: now, batchId,
+    }));
+    await deleteQueued(q.id);
+  }
+  await reload();
+  if (!written.length) return;
+  toast(written.length === 1 ? 'Sub made.' : `${written.length} subs made.`, {
+    ms: 6000,
+    actions: [5, 10, 15].map((n) => ({ label: `−${n}s`, onClick: () => backdate(written, n) })),
+  });
+}
+
+async function backdate(evs, n) {
+  for (const e of evs) await amendEvent(e, { gameClock: Math.min(ctx.L, e.gameClock + n) });
+  await reload();
+  toast(`Moved ${n} seconds earlier.`);
+}
+
+async function undo() {
+  const c = ctx;
+  const batch = lastUndoable(c.events);
+  if (!batch.length) { toast('Nothing to undo.'); return; }
+  for (const e of batch) await voidEvent(e);
+  await reload();
+  const e = batch[0];
+  const what = e.kind === 'clock' ? `${periodLabel(e.period)} start`
+    : e.kind === 'slotChange' ? 'swap'
+      : e.kind === 'availability' ? 'availability change'
+        : batch.length === 1 ? `sub (${displayName(c.byId.get(e.playerIn) || {})} in)` : `${batch.length} subs`;
+  toast(`Undone: ${what}.`);
+}
+
+async function editQueued(q) {
+  const c = ctx;
+  const s = compute();
+  const onField = Object.values(s.onField);
+  const r = await sheet('Change queued sub', (close) => [
+    h('p.small.muted', 'Pick who comes in and who goes out.'),
+    field('Coming in', h('select', {
+      onchange: (e) => { q.playerIn = e.target.value; }, value: q.playerIn,
+    }, c.players.filter((p) => !onField.includes(p.id) && s.players.get(p.id)?.availableNow).map((p) => h('option', { value: p.id }, `${jersey(p)} ${displayName(p)}`)))),
+    q.playerOut ? field('Going out', h('select', {
+      onchange: (e) => { q.playerOut = e.target.value; }, value: q.playerOut,
+    }, Object.entries(s.onField).map(([slot, id]) => h('option', { value: id }, `${slot}: ${jersey(c.byId.get(id))} ${displayName(c.byId.get(id))}`)))) : null,
+    h('div.row.between',
+      h('button.btn.danger', { type: 'button', onclick: () => close('cancel') }, 'Cancel sub'),
+      h('button.btn.primary', { type: 'button', onclick: () => close('save') }, 'Save')),
+  ]);
+  if (r === 'cancel') await deleteQueued(q.id);
+  if (r === 'save') {
+    const clash = c.queue.some((o) => o.id !== q.id && [o.playerIn, o.playerOut].some((x) => x && (x === q.playerIn || x === q.playerOut)));
+    if (clash) toast('That player is already in another queued sub.');
+    else await saveQueued(q);
+  }
+  await reload();
+}
+
+async function playerSheet(id) {
+  const c = ctx;
+  const p = c.byId.get(id);
+  const s = compute();
+  const pt = s.players.get(id);
+  const r = await sheet(`${jersey(p)} ${displayName(p)}`, (close) => [
+    h('div.small.muted', `Field ${mmss(pt.fieldNow)} · Goal ${mmss(pt.goalieNow)} · ${pt.shifts.length + (pt.slot ? 1 : 0)} shifts`),
+    pt.availableNow
+      ? h('button.btn.danger.block', { type: 'button', onclick: () => close('out') }, 'Mark out (injured / left)')
+      : h('button.btn.primary.block', { type: 'button', onclick: () => close('in') }, 'Mark available again'),
+    h('p.small.muted', 'Players marked out drop out of the fair-share calculation and don’t build owed time while out.', pt.slot ? ' They stay on the field until you sub them off.' : ''),
+  ]);
+  if (r === 'out' || r === 'in') {
+    await write('availability', { playerId: id, available: r === 'in', period: s.clock.period, gameClock: r1(s.clock.remaining), batchId: uuid() });
+    await reload();
+  }
+}
+
+function clockSheet() {
+  const c = ctx;
+  const s = compute();
+  if (s.clock.phase !== 'live') return;
+  return sheet('Game clock', (close) => {
+    const input = h('input', { type: 'text', inputmode: 'numeric', placeholder: mmss(Math.ceil(s.clock.remaining)), 'data-noautofocus': '' });
+    const set = async (value) => {
+      const st = compute();
+      await write('clock', { type: 'sync', period: st.clock.period, gameClock: r1(Math.max(0, Math.min(c.L, value))) });
+      close();
+      await reload();
+    };
+    return [
+      h('p.small.muted', 'Keep the app in step with the horn. The app follows the official clock; it isn’t the official timer.'),
+      h('div.row',
+        h('button.btn.grow', { type: 'button', onclick: () => set(compute().clock.remaining + 5) }, '+5 s'),
+        h('button.btn.grow', { type: 'button', onclick: () => set(compute().clock.remaining - 5) }, '−5 s')),
+      field('Or type the exact time on the scoreboard', input),
+      h('button.btn.primary.block', {
+        type: 'button',
+        onclick: () => { const v = parseMmss(input.value); if (Number.isFinite(v)) set(v); else input.focus(); },
+      }, 'Set clock'),
+    ];
+  });
+}
+
+async function endPeriod(s, early) {
+  const c = ctx;
+  if (early) await write('clock', { type: 'sync', period: s.clock.period, gameClock: 0 });
+  await write('clock', { type: 'periodEnd', period: s.clock.period, gameClock: 0 });
+  await reload();
+  if (c.queue && c.queue.length) toast('Period over. Your queued subs are kept; clear them on this screen if you don’t need them.', { ms: 5000 });
+}
+
+async function menu() {
+  const c = ctx;
+  if (!c) return;
+  const s = compute();
+  const r = await sheet('Game', (close) => [
+    h('button.btn.block', { type: 'button', onclick: () => close('log') }, 'Event log (edit or delete subs)'),
+    s.clock.phase === 'live' ? h('button.btn.block', { type: 'button', onclick: () => close('end') }, `End ${periodLabel(s.clock.period)} now`) : null,
+    c.fs.shotClockOn && c.shotHidden ? h('button.btn.block', { type: 'button', onclick: () => close('shot') }, 'Show shot clock') : null,
+    h('a.btn.block', { href: `#/g/${c.game.id}` }, 'Game setup (plan next period)'),
+    h('p.small.muted', c.wakeLockOk === false ? 'This phone didn’t allow keeping the screen awake; set Auto-Lock to Never in iPhone Settings during games.' : 'The screen stays awake on this page.'),
+  ]);
+  if (r === 'log') eventLog();
+  if (r === 'shot') { c.shotHidden = false; writePref('shotHidden', false); build(); }
+  if (r === 'end' && await confirmSheet(`End ${periodLabel(s.clock.period)}?`, 'Use this if the horn went before the app’s clock reached 0:00. The clock is set to 0:00 and every shift closes.', { ok: 'End period' })) {
+    await endPeriod(compute(), true);
+  }
+}
+
+async function eventLog() {
+  const c = ctx;
+  const list = c.events.filter((e) => ['sub', 'slotChange', 'availability', 'clock'].includes(e.kind) && !(e.kind === 'clock' && e.type === 'shotReset'));
+  const name = (id) => (id ? `${jersey(c.byId.get(id))} ${displayName(c.byId.get(id) || {})}` : '—');
+  const describe = (e) => {
+    if (e.kind === 'clock') return { periodStart: 'Period start', periodEnd: 'Period end', sync: `Clock set to ${mmss(e.gameClock)}`, stop: 'Clock stopped', start: 'Clock started' }[e.type] || e.type;
+    if (e.kind === 'slotChange') return `Swap: ${Object.entries(e.assignments).map(([s, id]) => `${name(id)} → ${s}`).join(', ')}`;
+    if (e.kind === 'availability') return `${name(e.playerId)} marked ${e.available ? 'available' : 'out'}`;
+    return `${name(e.playerIn)} in at ${e.slot}${e.playerOut ? `, ${name(e.playerOut)} out` : ''}`;
+  };
+  const sorted = [...list].sort((a, b) => (b.period - a.period) || (a.gameClock - b.gameClock) || (b.wallTime - a.wallTime));
+  const r = await sheet('Event log', (close) => [
+    sorted.length ? h('div.list', sorted.map((e) => h(e.kind === 'sub' ? 'button.list-item' : 'div.list-item', {
+      type: e.kind === 'sub' ? 'button' : null,
+      onclick: e.kind === 'sub' ? () => close(e) : null,
+    },
+    h('span.mono.log-time', `${periodLabel(e.period)} ${mmss(e.gameClock ?? 0)}`),
+    h('div.grow', h('div', describe(e)), e.amended ? h('div.small.muted', 'edited') : null),
+    e.kind === 'sub' ? h('span.small.muted', 'Edit') : null))) : h('p.muted', 'No events yet.'),
+    h('p.small.muted', 'Tap a sub to change its time or player, or delete it. All times recalculate immediately.'),
+  ]);
+  if (r && r.kind === 'sub') editSub(r);
+}
+
+async function editSub(e) {
+  const c = ctx;
+  const r = await sheet(`Edit sub · ${periodLabel(e.period)}`, (close) => {
+    const t = h('input', { type: 'text', inputmode: 'numeric', value: mmss(e.gameClock), 'data-noautofocus': '' });
+    const who = h('select', { value: e.playerIn }, c.players.map((p) => h('option', { value: p.id }, `${jersey(p)} ${displayName(p)}`)));
+    return [
+      field('Game clock when it happened', t),
+      field(`Coming in at ${e.slot}`, who),
+      h('div.row.between',
+        h('button.btn.danger', { type: 'button', onclick: () => close({ del: true }) }, 'Delete'),
+        h('button.btn.primary', {
+          type: 'button',
+          onclick: () => {
+            const v = parseMmss(t.value);
+            if (!Number.isFinite(v) || v < 0 || v > c.L) { t.focus(); return; }
+            close({ gameClock: v, playerIn: who.value });
+          },
+        }, 'Save')),
+    ];
+  });
+  if (!r) return;
+  if (r.del) {
+    if (await confirmSheet('Delete this sub?', 'Times recalculate as if it never happened.', { ok: 'Delete', danger: true })) await voidEvent(e);
+  } else {
+    const changes = {};
+    if (r.gameClock !== e.gameClock) changes.gameClock = r.gameClock;
+    if (r.playerIn !== e.playerIn) changes.playerIn = r.playerIn;
+    if (Object.keys(changes).length) await amendEvent(e, changes);
+  }
+  await reload();
+}
+
+// ---------------------------------------------------------------- helpers
+
+/** Event times are kept to a tenth of a second. */
+const r1 = (x) => Math.round(x * 10) / 10;
+
+/** Tap vs long-press (500 ms) without losing the tap. */
+function pressable(el, onTap, onLong) {
+  let timer = null;
+  let long = false;
+  el.addEventListener('pointerdown', () => {
+    long = false;
+    timer = setTimeout(() => { long = true; onLong(); }, 500);
+  });
+  const cancel = () => clearTimeout(timer);
+  el.addEventListener('pointerup', cancel);
+  el.addEventListener('pointerleave', cancel);
+  el.addEventListener('pointercancel', cancel);
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
+  el.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (long) { long = false; return; }
+    onTap();
+  });
+}
+
+async function keepAwake() {
+  if (!ctx) return;
+  try {
+    if ('wakeLock' in navigator) {
+      ctx.wakeLock = await navigator.wakeLock.request('screen');
+      ctx.wakeLockOk = true;
+    } else ctx.wakeLockOk = false;
+  } catch {
+    if (ctx) ctx.wakeLockOk = false;
+  }
+}
+
+function readPref(key, fallback) {
+  try { const v = localStorage.getItem(`lax:${key}`); return v == null ? fallback : JSON.parse(v); } catch { return fallback; }
+}
+function writePref(key, value) {
+  try { localStorage.setItem(`lax:${key}`, JSON.stringify(value)); } catch { /* private mode */ }
+}

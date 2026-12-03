@@ -71,7 +71,7 @@ export function defaultTeam() {
     accent: COLOR_PRESETS[0].accent,
     dark: false,
     highContrast: false,
-    coaches: [],                // {id, name, defaultRole}
+    coaches: [],                // {id, name, defaultRoles: ['Subs', 'Clock', ...]}
     defaults: {
       formats: {
         sixes: pickFormat(FORMATS.sixes),
