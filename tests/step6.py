@@ -95,8 +95,23 @@ with sync_playwright() as p:
     first = page.locator('.alert-item >> nth=0 >> .pname').inner_text()
     check(first in page.inner_text('.sheet h2'), 'alert opens the player drill-down')
     page.click('.sheet button.btn.primary:has-text("Close")'); page.wait_for_timeout(200)
+    page.evaluate("document.documentElement.classList.add('dark')")
+    col = page.evaluate("getComputedStyle(document.querySelector('.lvl-ahead .alert-gap')).color")
+    bg = page.evaluate("getComputedStyle(document.querySelector('.alert-item.lvl-ahead').closest('.list')).backgroundColor")
+    def lum(c):
+        import re
+        r,g,b = [int(x)/255 for x in re.findall(r'\d+', c)[:3]]
+        f = lambda v: v/12.92 if v <= 0.03928 else ((v+0.055)/1.055)**2.4
+        return 0.2126*f(r)+0.7152*f(g)+0.0722*f(b)
+    ratio = (max(lum(col), lum(bg)) + 0.05) / (min(lum(col), lum(bg)) + 0.05)
+    check(ratio >= 7, f'"over" amounts readable in dark mode (contrast {ratio:.1f}:1, {col} on {bg})')
     if SHOTS:
         os.makedirs(SHOTS, exist_ok=True); page.screenshot(path=f'{SHOTS}/alerts.png', full_page=True)
+    page.evaluate("document.documentElement.classList.remove('dark')")
+    col2 = page.evaluate("getComputedStyle(document.querySelector('.lvl-ahead .alert-gap')).color")
+    bg2 = page.evaluate("getComputedStyle(document.querySelector('.alert-item.lvl-ahead').closest('.list')).backgroundColor")
+    r2 = (max(lum(col2), lum(bg2)) + 0.05) / (min(lum(col2), lum(bg2)) + 0.05)
+    check(r2 >= 7, f'"over" amounts readable in light mode (contrast {r2:.1f}:1)')
 
     # By position, stats
     page.click('a.tab:has-text("By position")'); page.wait_for_selector('.report-table')

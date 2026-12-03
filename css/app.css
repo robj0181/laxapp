@@ -17,6 +17,7 @@
   --muted: #56615b;
   --line: #d3d9d6;
   --focus: #2563eb;
+  --ahead: #374151;     /* "over fair share" text: low-key gray that stays readable */
 
   --radius: 14px;
   --tap: 52px;
@@ -32,10 +33,11 @@
   --text: #eef3f0;
   --muted: #a2afa8;
   --line: #2c3631;
+  --ahead: #d1d5db;
   color-scheme: dark;
 }
-:root.hc { --text: #000; --muted: #1f2925; --line: #000; --surface: #fff; --bg: #fff; --surface-2: #e5e5e5; }
-:root.dark.hc { --text: #fff; --muted: #e6e6e6; --line: #fff; --surface: #000; --bg: #000; --surface-2: #1a1a1a; }
+:root.hc { --ahead: #000; --text: #000; --muted: #1f2925; --line: #000; --surface: #fff; --bg: #fff; --surface-2: #e5e5e5; }
+:root.dark.hc { --ahead: #fff; --text: #fff; --muted: #e6e6e6; --line: #fff; --surface: #000; --bg: #000; --surface-2: #1a1a1a; }
 :root.hc .card, :root.hc .btn, :root.hc input, :root.hc select, :root.hc textarea { border-width: 2px; }
 
 * { box-sizing: border-box; }
@@ -509,7 +511,7 @@ td.amber { color: var(--warn); font-weight: 700; }
 .summary-table td.red { color: var(--bad); font-weight: 800; }
 .summary-table td.amber { color: var(--warn); font-weight: 800; }
 .snap-table td, .snap-table th { padding: 7px 8px; }
-.snap-table td.ahead { color: #6b7280; }
+.snap-table td.ahead { color: var(--ahead); }
 
 /* Sheet close button: labelled so it's obvious */
 .sheet-close { min-height: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); font-weight: 700; font-size: 15px; cursor: pointer; flex: none; }
@@ -539,11 +541,11 @@ td.amber { color: var(--warn); font-weight: 700; }
 .alert-item { border-left: 6px solid transparent; }
 .alert-item.lvl-red { border-left-color: var(--bad); }
 .alert-item.lvl-amber { border-left-color: var(--warn); }
-.alert-item.lvl-ahead { border-left-color: #6b7280; }
+.alert-item.lvl-ahead { border-left-color: var(--ahead); }
 .alert-gap { font: 800 17px var(--mono); }
 .lvl-red .alert-gap { color: var(--bad); }
 .lvl-amber .alert-gap { color: var(--warn); }
-.lvl-ahead .alert-gap { color: #374151; }
+.lvl-ahead .alert-gap { color: var(--ahead); }
 .score-card { margin-bottom: 10px; }
 .chart-wrap { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; overflow-x: auto; }
 .shift-chart { width: 100%; height: auto; display: block; }
