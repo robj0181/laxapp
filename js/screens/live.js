@@ -194,21 +194,6 @@ function clockBar(s) {
       },
     }, s.clock.running ? 'Stop' : 'Start'));
   }
-  if (c.fs.shotClockOn && s.clock.phase === 'live' && !c.shotHidden) {
-    const shotBtn = h('button.shot', { type: 'button', 'aria-label': 'Shot clock. Tap to reset.' });
-    c.updaters.push((st) => {
-      const left = st.clock.shotT == null ? c.fs.shotClockSec : Math.max(0, c.fs.shotClockSec - (st.clock.T - st.clock.shotT));
-      shotBtn.textContent = String(Math.ceil(left));
-      shotBtn.classList.toggle('expired', st.clock.shotT != null && left <= 0);
-    });
-    shotBtn.addEventListener('click', async () => {
-      const st = compute();
-      await write('clock', { type: 'shotReset', period: st.clock.period, gameClock: r1(st.clock.remaining) });
-      await reload();
-    });
-    right.append(h('div.shot-wrap', h('span.small', 'Shot'), shotBtn,
-      h('button.shot-hide', { type: 'button', 'aria-label': 'Hide shot clock', onclick: () => { c.shotHidden = true; writePref('shotHidden', true); build(); } }, '×')));
-  }
   return h('div.clockbar', parts, right);
 }
 
@@ -400,10 +385,53 @@ function bottomBar() {
         : h('span.small.muted.q-hint', 'Tap a bench player, then the player they replace.')),
       h('button.go', { type: 'button', disabled: !c.queue.length, onclick: () => activate(c.queue) }, 'GO')),
     h('div.action-row',
+      shotClockButton(),
       h('button.btn', { type: 'button', onclick: undo }, '↶ Undo'),
-      h('button.btn', { type: 'button', onclick: eventLog }, 'Log'),
-      h('span.small.muted.grow.center', 'Goal buttons: step 4')),
+      h('button.btn', { type: 'button', onclick: eventLog }, 'Log')),
   );
+}
+
+/**
+ * Shot clock: a big button in the bottom bar, in thumb reach. A press anywhere
+ * on it resets it, on touch-down so a quick thumb press is enough. Amber at
+ * 10 s, red at 5, flashing at 0. Nothing else in the app depends on it.
+ */
+function shotClockButton() {
+  const c = ctx;
+  if (!c.fs.shotClockOn || c.shotHidden) return null;
+  const digits = h('span.shot-digits');
+  const btn = h('button.shot-big', { type: 'button', 'aria-label': 'Shot clock. Press to reset.' },
+    h('span.shot-label', 'Shot · press to reset'), digits);
+  c.updaters.push((st) => {
+    const len = c.fs.shotClockSec;
+    const left = st.clock.shotT == null ? len : Math.max(0, len - (st.clock.T - st.clock.shotT));
+    digits.textContent = String(Math.ceil(left));
+    btn.classList.toggle('warn', left <= 10 && left > 5);
+    btn.classList.toggle('bad', left <= 5 && left > 0);
+    btn.classList.toggle('expired', st.clock.shotT != null && left <= 0);
+    btn.classList.toggle('waiting', st.clock.shotT == null);
+  });
+  let busy = false;
+  const reset = async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    busy = true;
+    btn.classList.add('flash');
+    setTimeout(() => btn.classList.remove('flash'), 250);
+    try {
+      const st = compute();
+      if (st.clock.phase !== 'live') return;
+      await write('clock', { type: 'shotReset', period: st.clock.period, gameClock: r1(st.clock.remaining) });
+      await reload();
+    } finally {
+      busy = false;
+    }
+  };
+  btn.addEventListener('pointerdown', reset);
+  btn.addEventListener('click', (e) => e.preventDefault());
+  // Keyboard / assistive tech: Enter or Space.
+  btn.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') reset(e); });
+  return btn;
 }
 
 function queueChip(q) {
@@ -703,12 +731,12 @@ async function menu() {
   const r = await sheet('Game', (close) => [
     h('button.btn.block', { type: 'button', onclick: () => close('log') }, 'Event log (edit or delete subs)'),
     s.clock.phase === 'live' ? h('button.btn.block', { type: 'button', onclick: () => close('end') }, `End ${periodLabel(s.clock.period)} now`) : null,
-    c.fs.shotClockOn && c.shotHidden ? h('button.btn.block', { type: 'button', onclick: () => close('shot') }, 'Show shot clock') : null,
+    c.fs.shotClockOn ? h('button.btn.block', { type: 'button', onclick: () => close('shot') }, c.shotHidden ? 'Show shot clock' : 'Hide shot clock') : null,
     h('a.btn.block', { href: `#/g/${c.game.id}` }, 'Game setup (plan next period)'),
     h('p.small.muted', c.wakeLockOk === false ? 'This phone didn’t allow keeping the screen awake; set Auto-Lock to Never in iPhone Settings during games.' : 'The screen stays awake on this page.'),
   ]);
   if (r === 'log') eventLog();
-  if (r === 'shot') { c.shotHidden = false; writePref('shotHidden', false); build(); }
+  if (r === 'shot') { c.shotHidden = !c.shotHidden; writePref('shotHidden', c.shotHidden); build(); }
   if (r === 'end' && await confirmSheet(`End ${periodLabel(s.clock.period)}?`, 'Use this if the horn went before the app’s clock reached 0:00. The clock is set to 0:00 and every shift closes.', { ok: 'End period' })) {
     await endPeriod(compute(), true);
   }

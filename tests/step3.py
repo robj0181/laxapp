@@ -152,14 +152,24 @@ with sync_playwright() as p:
     page.fill('.sheet input', '10:00'); page.click('.sheet >> text=Set clock'); page.wait_for_timeout(300)
     check(page.locator('.big-clock').inner_text() == '10:00', 'typed exact time')
 
-    # Shot clock
+    # Shot clock: big bottom-bar button, resets on touch-down
     ct()
-    page.click('button.shot'); page.wait_for_timeout(100)
+    check(page.locator('.bottom-bar .shot-big').count() == 1, 'shot clock sits in the bottom bar')
+    sb = page.locator('.shot-big').bounding_box()
+    check(sb['height'] >= 70 and sb['width'] >= 150, f"shot clock is a big target ({int(sb['width'])}x{int(sb['height'])})")
+    page.dispatch_event('.shot-big', 'pointerdown'); page.wait_for_timeout(200)
     page.clock.run_for(12_000); page.wait_for_timeout(100)
-    check(page.locator('button.shot').inner_text() == '18', f"shot clock counts down ({page.locator('button.shot').inner_text()})")
+    check(page.locator('.shot-digits').inner_text() == '18', f"shot clock counts down ({page.locator('.shot-digits').inner_text()})")
+    page.clock.run_for(10_000); page.wait_for_timeout(100)
+    check('warn' in page.get_attribute('.shot-big', 'class'), 'amber at 10 s or less')
+    page.clock.run_for(9_000); page.wait_for_timeout(100)
+    check('expired' in page.get_attribute('.shot-big', 'class'), 'flashes at 0')
+    page.dispatch_event('.shot-big', 'pointerdown'); page.wait_for_timeout(200)
+    check(page.locator('.shot-digits').inner_text() == '30', 'thumb press resets to 30')
 
     # Long-press bench player -> mark out
     loc = page.locator('.btile:has-text("Jay")')
+    loc.evaluate("e => e.scrollIntoView({ block: 'center' })"); page.wait_for_timeout(100)
     box = loc.bounding_box()
     ct()
     page.mouse.move(box['x'] + 20, box['y'] + 20); page.mouse.down(); page.clock.run_for(700); page.mouse.up()
