@@ -207,7 +207,7 @@ with sync_playwright() as p:
 
     # Run to the end of H1 -> break -> H2 -> final
     page.clock.run_for(11 * 60_000); page.wait_for_timeout(600)
-    check(page.locator('text=End of H1').count() == 1, 'period ends at 0:00 -> break screen')
+    check(page.locator('h3:text-is("Halftime")').count() == 1, 'period ends at 0:00 -> halftime screen')
     check(page.locator('.table-wrap tbody tr').count() >= 10, 'break shows minutes so far')
     ct()
     page.click('.go-big'); page.wait_for_timeout(400)

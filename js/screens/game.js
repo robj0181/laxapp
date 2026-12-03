@@ -14,6 +14,7 @@ import {
 import { mmss, gameTime } from '../format.js';
 import { refresh, go } from '../app.js';
 import { jersey, gameLabel, posBadge, playerPickerSheet, editGameSheet, confirmDeleteGame } from './common.js';
+import { tournamentOwed } from '../owed.js';
 
 const selectedPeriod = new Map(); // gameId -> period shown
 
@@ -37,6 +38,8 @@ export async function render({ params }) {
   const posOf = (pid) => lookup.posOf(game.id, pid, period);
   const gameLineups = Array.from({ length: fs.periods }, (_, i) => lineups[`${game.id}:${i + 1}`]).filter(Boolean);
   const startsInGame = countStarts(gameLineups).field;
+  const owedIn = (await tournamentOwed(data)).before[game.id] || {};
+  const owedList = players.filter((p) => owedIn[p.id] > 0 && isAvail(p.id)).sort((a, b) => owedIn[b.id] - owedIn[a.id]);
 
   setHeader({ title: gameLabel(game, gi), back: `#/t/${tournament.id}/games` });
 
@@ -77,7 +80,7 @@ export async function render({ params }) {
     const base = { ...lineup, slots: {} };
     const plan = planLineups({
       columns, lineups: { ...lineups, [key]: base }, players, lookup, tournament, targets: new Set([key]),
-      mode: 'fill', owed: tournament.owedAdjustments || {}, owedFirst: true,
+      mode: 'fill', owed: owedIn, owedFirst: true,
     });
     await saveAndRefresh(plan[key], 'Suggested lineup filled in. Tap any spot to change it.');
   };
@@ -208,6 +211,7 @@ export async function render({ params }) {
           h('div.small.muted', [gameTime(game.startTime), game.field, `${mmss(game.periodLengthSec)} ${tournament.format === 'sixes' && fs.periods === 2 ? 'halves' : 'periods'}`].filter(Boolean).join(' · '))),
         h('span.small.muted', 'Edit ✎'))),
 
+    owedList.length ? h('div.banner.warn', h('span', `Owed from earlier games: ${owedList.map((p) => `${jersey(p)} ${displayName(p)} ${mmss(owedIn[p.id])}`).join(', ')}. Suggest lineup starts them first; in the game their par is raised so the flags show whether they catch up.`)) : null,
     h('h3.section-title', 'Starting lineups'),
     segmented(Array.from({ length: fs.periods }, (_, i) => {
       const l = lineups[`${game.id}:${i + 1}`];
@@ -248,8 +252,8 @@ export async function render({ params }) {
     h('p.small.muted', `Tap a position badge to change it for ${periodShort(tournament, period)} of this game only (a dot marks a change). Pick another ${tournament.format === 'sixes' && fs.periods === 2 ? 'half' : 'period'} above to change that one. The roster isn’t changed.`),
 
     h('div.card.center', { style: { marginTop: '18px' } },
-      h('a.btn.primary.big.block', { href: `#/live/${game.id}` },
-        game.status === 'live' ? 'Back to live game' : game.status === 'final' ? 'Game over: view minutes' : 'Go to game screen'),
+      h('a.btn.primary.big.block', { href: game.status === 'final' ? `#/summary/${game.id}` : `#/live/${game.id}` },
+        game.status === 'live' ? 'Back to live game' : game.status === 'final' ? 'Game over: open the Summary' : 'Go to game screen'),
       h('p.small.muted', { style: { marginBottom: 0 } }, game.status === 'planned' ? 'The clock starts only when you tap Start at the horn.' : '')),
   );
 }

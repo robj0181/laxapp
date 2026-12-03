@@ -2,21 +2,23 @@
 // Everything shown is computed from the event log by js/engine.js; the screen
 // only writes events. Timers update in place 4 times a second; the layout is
 // rebuilt only when something structural changes, so taps aren't lost.
-import { h, clear, setHeader, field, sheet, confirmSheet, toast } from '../ui.js';
+import { h, clear, setHeader, field, segmented, sheet, confirmSheet, toast } from '../ui.js';
 import {
-  loadTournament, saveGame, displayName, periodShort, getQueue, addQueued, saveQueued, deleteQueued, clearQueue,
+  loadTournament, saveGame, displayName, periodShort, getQueue, addQueued, saveQueued, deleteQueued, clearQueue, saveLineup,
 } from '../data.js';
 import { get as dbGet } from '../db.js';
 import { appendEvent, amendEvent, voidEvent, getGameEvents, resolveEvents } from '../events.js';
 import { clockAt, computeGame, shiftColor, benchOrder, nextUp, lastUndoable, computeStats } from '../engine.js';
 import { KEY_PLAYS } from '../defaults.js';
+import { tournamentOwed } from '../owed.js';
 import {
-  makeRosterLookup, slotsFor, slotGroup, slotFits, normalizeLineup, lineGroups,
+  makeRosterLookup, slotsFor, slotGroup, slotFits, normalizeLineup, lineGroups, planLineups, tournamentColumns,
+  assignPlayer, removePlayer,
 } from '../lineup.js';
 import { mmss, parseMmss } from '../format.js';
 import { uuid } from '../ids.js';
 import { go } from '../app.js';
-import { jersey, gameLabel, posBadge } from './common.js';
+import { jersey, gameLabel, posBadge, playerPickerSheet } from './common.js';
 
 let ctx = null;
 
@@ -60,6 +62,7 @@ export async function render({ params }) {
     actions: [h('button.icon-btn', { type: 'button', 'aria-label': 'More', onclick: menu }, '⋯')],
   });
   root.addEventListener('pointerdown', () => { if (ctx) ctx.lastTouch = Date.now(); }, true);
+  ctx.owed = (await tournamentOwed(data)).before[game.id] || {};
   await reload();
   ctx.timer = setInterval(tick, 250);
   ctx.onVisible = () => { if (document.visibilityState === 'visible') { keepAwake(); tick(); } };
@@ -95,7 +98,7 @@ function compute(now = Date.now()) {
     players: c.players,
     isAvailableBase: (id) => c.lookup.isAvailable(c.game.id, id),
     designatedGoalies: c.designatedGoalies,
-    owed: c.tournament.owedAdjustments || {},
+    owed: c.owed || {},
     settings: c.team.defaults,
   });
 }
@@ -354,7 +357,7 @@ function benchTile(id, queuedIds) {
   const rest = h('span.bt-rest');
   const total = h('span.bt-total');
   const badge = h('span.bt-badge');
-  const owed = (c.tournament.owedAdjustments || {})[id];
+  const owed = (c.owed || {})[id];
   const el = h('button.btile', {
     type: 'button',
     class: `${queuedIds.has(id) ? 'queued' : ''} ${c.selected?.id === id ? 'sel' : ''}`,
@@ -390,9 +393,9 @@ function bottomBar() {
       h('button.undo-btn', { type: 'button', onclick: undo, 'aria-label': 'Undo the last sub, goal or play' }, h('span', '↶'), h('span', 'Undo')),
       h('button.go', { type: 'button', disabled: !c.queue.length, onclick: () => activate(c.queue) }, 'GO')),
     h('div.action-row',
-      shotClockButton(),
+      h('button.btn.opp-btn', { type: 'button', onclick: oppGoal }, 'Opp goal'),
       h('button.goal-btn', { type: 'button', onclick: goalFlow }, 'GOAL'),
-      h('button.btn.opp-btn', { type: 'button', onclick: oppGoal }, 'Opp goal')),
+      shotClockButton()),
     keyPlayRow(),
   );
 }
@@ -656,28 +659,136 @@ function queueChip(q) {
 // ---- break and final
 function breakView(s) {
   const c = ctx;
-  const next = s.clock.period + 1;
+  const ended = s.clock.period;
+  const next = ended + 1;
+  const isHalf = c.tournament.format === 'sixes' && c.periods === 2;
   const plan = planFor(next);
-  const lastOn = onFieldAtEnd(s, s.clock.period);
-  const planned = plan.goalieId || Object.keys(plan.slots || {}).length;
+  const lastOn = onFieldAtEnd(s, ended);
+  const planned = !!(plan.goalieId || Object.keys(plan.slots || {}).length);
+  const suggestion = suggestNext(s, next, plan);
+  // What's on screen: the plan if there is one, otherwise the suggestion.
+  const shown = c.breakShow === 'suggested' || !planned ? suggestion : plan;
+  const same = sameLineup(plan, suggestion);
+  const slots = slotsFor(c.tournament.format, c.tournament.format === 'sixes' ? '3-2' : 'field', c.fs.playersOnField);
+  const rows = ['A', 'M', 'D', 'F'].map((g) => slots.filter((x) => slotGroup(x) === g)).filter((r) => r.length);
+  const posNext = (id) => c.lookup.posOf(c.game.id, id, next);
+  const tag = (id) => {
+    const pt = s.players.get(id);
+    if (!pt || pt.par == null) return null;
+    if (pt.flag === 'red' || pt.flag === 'amber') return h('span.bk-tag.behind', `−${mmss(pt.deficit)}`);
+    if (pt.flag === 'ahead') return h('span.bk-tag.ahead', `+${mmss(-pt.deficit)}`);
+    return null;
+  };
+  const tile = (slot) => {
+    const id = slot === 'G' ? shown.goalieId : shown.slots?.[slot];
+    const p = id ? c.byId.get(id) : null;
+    const warn = p && slot !== 'G' && !slotFits(posNext(id), slot);
+    return h('button.slot-tile', {
+      type: 'button', class: `${p ? 'filled' : 'empty'}${slot === 'G' ? ' goalie' : ''}`,
+      onclick: () => editNextSpot(slot, shown, next, s),
+    },
+    h('span.slot-name', slot === 'G' ? 'Goalie' : slot, warn ? h('span.warn-mark', ' ⚠') : null),
+    p ? [h('span.slot-jersey', jersey(p)), h('span.slot-player', displayName(p)), tag(id)] : h('span.slot-open', 'Tap to fill'));
+  };
+  // Goalie swap note.
+  const prevG = lastOn.goalieId;
+  const nextG = shown.goalieId;
+  const gNote = !nextG ? 'No goalie set for the next period yet: tap the goalie spot.'
+    : nextG === prevG ? `${displayName(c.byId.get(nextG))} stays in goal.`
+      : `${displayName(c.byId.get(nextG))} goes in goal${prevG ? `; ${displayName(c.byId.get(prevG))} joins the bench as a field player` : ''}.`;
+  const starts = (l) => new Set(Object.values(l.slots || {}));
+  const sIn = [...starts(suggestion)].filter((id) => !starts(plan).has(id));
+  const sOut = [...starts(plan)].filter((id) => !starts(suggestion).has(id));
+
   return h('div',
     clockBar(s),
     h('div.card.stack', { style: { marginTop: '12px' } },
-      h('h3', `End of ${periodLabel(s.clock.period)}`),
-      minutesTable(s, true),
-      h('p.small.muted', 'The full halftime screen with a suggested lineup comes in step 5.')),
+      h('h3', isHalf ? 'Halftime' : `End of ${periodLabel(ended)}`),
+      h('p.small.muted', { style: { margin: 0 } }, `Minutes so far, and how each player stands against their fair share (${isHalf ? 'first-half' : 'game'} snapshot).`),
+      minutesTable(s)),
     c.queue.length ? h('div.card.stack', { style: { marginTop: '10px' } },
-      h('strong', `${c.queue.length} sub${c.queue.length === 1 ? '' : 's'} still queued`),
+      h('strong', `${c.queue.length} sub${c.queue.length === 1 ? '' : 's'} still queued from the last period`),
       h('div.row',
         h('button.btn', { type: 'button', onclick: async () => { await clearQueue(c.game.id); await reload(); } }, 'Clear them'),
         h('span.small.muted', 'or keep them for the next period.'))) : null,
     h('div.card.stack', { style: { marginTop: '10px' } },
-      h('h3', `${periodLabel(next)} lineup`),
-      planned ? lineupPreview(plan) : h('p.small.muted', 'No lineup planned for this period, so the players on the field at the end stay on.'),
-      planned ? (missingInPlan(plan) ? h('div.warnbox', missingInPlan(plan)) : null) : null,
-      h('a.btn.block', { href: `#/g/${c.game.id}` }, 'Edit lineup in Game setup')),
-    h('button.btn.primary.block.go-big', { type: 'button', onclick: () => startPeriod(next, lastOn) }, `Start ${periodLabel(next)} at the horn`),
+      h('div.row.between', h('h3', `${periodLabel(next)} lineup`),
+        planned && !same ? segmented([{ value: 'planned', label: 'Planned' }, { value: 'suggested', label: 'Suggested' }], c.breakShow || 'planned',
+          (v) => { c.breakShow = v; build(); }, { name: 'Lineup to show' }) : h('span.chip', planned ? (same ? 'Planned = suggested' : 'Planned') : 'Suggested')),
+      !planned ? h('p.small.muted', { style: { margin: 0 } }, 'Nothing was planned for this period, so this is the suggested lineup: the players furthest behind start and those furthest ahead sit.')
+        : !same ? h('p.small.muted', { style: { margin: 0 } }, 'Suggested changes: ',
+          sIn.length ? `start ${sIn.map((id) => displayName(c.byId.get(id))).join(', ')}` : '',
+          sIn.length && sOut.length ? '; ' : '',
+          sOut.length ? `sit ${sOut.map((id) => displayName(c.byId.get(id))).join(', ')}` : '',
+          sIn.length || sOut.length ? '.' : 'positions only.') : null,
+      h('div.pitch', rows.map((r) => h('div.pitch-row', r.map(tile))), h('div.pitch-row', tile('G'))),
+      h('p.small.muted.center', { style: { margin: 0 } }, gNote),
+      planned && !same && (c.breakShow || 'planned') === 'planned'
+        ? h('button.btn.primary.block', { type: 'button', onclick: () => acceptSuggestion(suggestion) }, 'Use the suggested lineup')
+        : null,
+      !planned ? h('button.btn.block', { type: 'button', onclick: () => acceptSuggestion(suggestion) }, 'Save this as the plan') : null,
+      h('p.small.muted', { style: { margin: 0 } }, 'Tap any spot to change it. Changes are saved to the game plan.')),
+    h('button.btn.primary.block.go-big', {
+      type: 'button',
+      onclick: async () => {
+        // Starting with the suggestion on screen saves it as the plan first.
+        if (shown === suggestion && !same) await saveLineupRecord(suggestion);
+        await startPeriod(next, lastOn);
+      },
+    }, `Start ${periodLabel(next)} at the horn`),
   );
+}
+
+/** Suggested lineup for the next period: players furthest behind start, those furthest ahead sit. */
+function suggestNext(s, next, plan) {
+  const c = ctx;
+  const key = `${c.game.id}:${next}`;
+  const behind = {};
+  for (const p of s.players.values()) if (p.par != null) behind[p.id] = p.deficit; // + behind, − ahead
+  const lookup = {
+    ...c.lookup,
+    isAvailable: (gid, pid) => (gid === c.game.id ? !!s.players.get(pid)?.availableNow : c.lookup.isAvailable(gid, pid)),
+    posOf: (gid, pid, period) => c.lookup.posOf(gid, pid, period),
+  };
+  const columns = tournamentColumns(c.tournament, c.data.games);
+  const base = { ...plan, id: key, gameId: c.game.id, period: next, slots: {} };
+  const out = planLineups({
+    columns, lineups: { ...c.data.lineups, [key]: base }, players: c.players, lookup, tournament: c.tournament,
+    targets: new Set([key]), mode: 'fill', owed: behind, owedFirst: true,
+  });
+  return out[key];
+}
+
+function sameLineup(a, b) {
+  if ((a.goalieId || null) !== (b.goalieId || null)) return false;
+  const ka = Object.entries(a.slots || {}).filter(([, v]) => v).sort().join();
+  const kb = Object.entries(b.slots || {}).filter(([, v]) => v).sort().join();
+  return ka === kb;
+}
+
+async function saveLineupRecord(l) {
+  await saveLineup({ ...l, id: `${l.gameId}:${l.period}` });
+}
+
+async function acceptSuggestion(l) {
+  await saveLineupRecord(l);
+  ctx.breakShow = 'planned';
+  await reload();
+  toast('Suggested lineup saved as the plan.');
+}
+
+async function editNextSpot(slot, shown, next, s) {
+  const c = ctx;
+  const pid = await playerPickerSheet({
+    title: `${periodLabel(next)} · ${slot === 'G' ? 'Goalie' : slot}`, slot, lineup: shown, players: c.players,
+    isAvailable: (id) => !!s.players.get(id)?.availableNow, posOf: (id) => c.lookup.posOf(c.game.id, id, next),
+  });
+  if (!pid) return;
+  const base = { ...shown, gameId: c.game.id, period: next };
+  const l = pid === 'clear' ? removePlayer(base, slot === 'G' ? base.goalieId : base.slots[slot]) : assignPlayer(base, pid, slot).lineup;
+  await saveLineupRecord(l);
+  c.breakShow = 'planned';
+  await reload();
 }
 
 function onFieldAtEnd(s, period) {
@@ -691,39 +802,37 @@ function onFieldAtEnd(s, period) {
   return out;
 }
 
-function finalView(s) {
+function finalView() {
   const c = ctx;
-  if (c.game.status !== 'final') saveGame({ ...c.game, status: 'final' }).then(() => { if (ctx) ctx.game.status = 'final'; });
   const sc = score();
+  const open = async () => {
+    if (c.game.status !== 'final') await saveGame({ ...c.game, status: 'final' });
+    go(`#/summary/${c.game.id}`);
+  };
+  // Straight to the Summary when the game has just ended; a finished game
+  // opened again stays here so the log can still be corrected.
+  if (c.game.status !== 'final' && !c.goingToSummary) { c.goingToSummary = true; setTimeout(open, 400); }
   return h('div',
     h('div.card.center', { style: { marginTop: '8px' } }, h('div.small.muted', 'Final'), h('div.final-score', `${sc.us}–${sc.them}`)),
-    h('div.card.stack', { style: { marginTop: '10px' } }, h('h3', 'Minutes'), minutesTable(s, false)),
-    h('p.small.muted', 'The full Summary with stats and sharing comes in step 5. Back up from Settings after each game.'),
-    h('div.row', { style: { marginTop: '10px' } },
-      h('a.btn.grow', { href: `#/t/${c.tournament.id}/games` }, 'Tournament'),
-      h('button.btn.grow', { type: 'button', onclick: eventLog }, 'Event log')),
+    h('button.btn.primary.block.go-big', { type: 'button', onclick: open }, 'Open the game Summary'),
+    h('button.btn.block', { type: 'button', style: { marginTop: '10px' }, onclick: eventLog }, 'Event log (fix subs, goals, plays)'),
   );
 }
 
-function minutesTable(s, withPar) {
+/** Halftime / break snapshot: minutes so far and standing against fair share. */
+function minutesTable(s) {
   const c = ctx;
-  const st = computeStats(c.events);
-  const pm = (v) => (!v ? '0' : v > 0 ? `+${v}` : `−${-v}`);
   const rows = c.players.filter((p) => {
     const t = s.players.get(p.id);
     return t && (t.fieldNow || t.goalieNow || t.availableNow);
   });
-  return h('div.table-wrap', h('table',
-    h('thead', h('tr', ['#', 'Player', 'Field', 'In goal', 'Shifts', 'G', 'A', '+/−', withPar ? 'vs par' : null].filter(Boolean).map((x) => h('th', x)))),
+  return h('div.table-wrap', h('table.snap-table',
+    h('thead', h('tr', ['#', 'Player', 'Field', 'In goal', 'vs par'].map((x) => h('th', x)))),
     h('tbody', rows.map((p) => {
       const t = s.players.get(p.id);
-      const shifts = t.shifts.filter((x) => !x.goalie).length;
       return h('tr',
         h('td', p.jersey || ''), h('td', displayName(p)), h('td.mono', mmss(t.fieldNow)), h('td.mono', t.goalieNow ? mmss(t.goalieNow) : ''),
-        h('td.mono', String(shifts)),
-        h('td.mono', String(st.players.get(p.id)?.goals || '')), h('td.mono', String(st.players.get(p.id)?.assists || '')),
-        h('td.mono', pm(st.players.get(p.id)?.plusMinus)),
-        withPar ? h('td.mono', { class: t.flag || '' }, t.par == null ? '—' : `${t.deficit > 0 ? '−' : '+'}${mmss(Math.abs(t.deficit))}`) : null);
+        h('td.mono', { class: t.flag || '' }, t.par == null ? '—' : `${t.deficit > 0 ? '−' : '+'}${mmss(Math.abs(t.deficit))}`));
     }))));
 }
 

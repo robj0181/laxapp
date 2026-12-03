@@ -11,6 +11,7 @@ import {
   defaultPosition,
 } from '../lineup.js';
 import { setPeriodPosition } from '../data.js';
+import { tournamentOwed, owedEdits, nextUnplayedGameId } from '../owed.js';
 import { FORMATS } from '../defaults.js';
 import { mmss, parseMmss, dateRange, gameTime } from '../format.js';
 import { refresh, go } from '../app.js';
@@ -41,6 +42,8 @@ export async function render({ params }) {
   setHeader({ title: tournament.name || 'Tournament', back: '#/tournaments' });
   data.lookup = makeRosterLookup(data);
   data.columns = tournamentColumns(tournament, data.games);
+  data.owed = await tournamentOwed(data);
+  const allFinal = data.games.length && data.games.every((g) => g.status === 'final');
 
   const body = {
     games: gamesTab, lineups: lineupsTab, lines: linesTab, players: playersTab, settings: settingsTab,
@@ -49,6 +52,8 @@ export async function render({ params }) {
   return h('div',
     h('p.small.muted.center', { style: { margin: '0 0 10px' } },
       [FORMATS[tournament.format].label, dateRange(tournament.startDate, tournament.endDate), tournament.location].filter(Boolean).join(' · ')),
+    allFinal ? h('div.banner', h('span', 'Tournament complete. Back up now so its games and minutes are safe.'),
+      h('button.btn.primary', { type: 'button', onclick: backupNow }, 'Back up')) : null,
     h('nav.tabs', { role: 'tablist' }, TABS.map((t) => h('a.tab', {
       href: `#/t/${tournament.id}/${t.id}`, role: 'tab', 'aria-selected': String(t.id === tab), class: t.id === tab ? 'on' : '',
     }, t.label))),
@@ -80,7 +85,7 @@ function gamesTab({ tournament, games }) {
   return h('div',
     games.length
       ? h('div.list', games.map((g, i) => h('div.list-item.game-row',
-        h('a.grow.game-link', { href: `#/g/${g.id}` },
+        h('a.grow.game-link', { href: g.status === 'final' ? `#/summary/${g.id}` : `#/g/${g.id}` },
           h('div.pname', gameLabel(g, i)),
           h('div.psub', [gameTime(g.startTime), g.field, `${mmss(g.periodLengthSec)} ${periodWord(tournament) === 'half' ? 'halves' : 'periods'}`, g.status !== 'planned' ? g.status : null].filter(Boolean).join(' · '))),
         h('div.reorder',
@@ -273,7 +278,7 @@ async function autoPlan(data) {
   if (!mode) return;
   if (mode === 'replace' && Object.keys(lineups).length
     && !(await confirmSheet('Re-plan everything?', 'This replaces every starting lineup and goalie in this tournament.', { ok: 'Re-plan', danger: true }))) return;
-  const owed = tournament.owedAdjustments || {};
+  const owed = data.owed.next;
   const args = { columns, lineups, players, lookup, tournament, targets: new Set(columns.map((c) => c.key)), mode, owed };
   const plan = useLines && lines.length ? planWithLines({ ...args, lines }) : planLineups(args);
   await saveLineups(Object.values(plan));
@@ -385,13 +390,21 @@ function editLine(tournament, line, players, isNew) {
   });
 }
 
+async function backupNow() {
+  const { shareBackup } = await import('../backup.js');
+  try { if (await shareBackup()) toast('Backup ready. Choose “Save to Files” → iCloud Drive.'); } catch (err) { toast(`Backup failed: ${err.message || err}`); }
+}
+
 // ================================================================= Players
-function playersTab({ tournament, players, games }) {
+function playersTab({ tournament, players, games, owed: owedData }) {
   const out = tournament.tournamentAvailability || {};
-  const owed = tournament.owedAdjustments || {};
+  const nextGameId = nextUnplayedGameId(tournament, games);
+  const nextIdx = games.findIndex((g) => g.id === nextGameId);
+  const owed = nextGameId ? (owedData.before[nextGameId] || {}) : owedData.next;
   const outCount = players.filter((p) => out[p.id]).length;
   return h('div',
-    h('p.small.muted', { style: { marginTop: 0 } }, 'Mark anyone out for the whole tournament here, then adjust game by game in each game’s setup.'),
+    h('p.small.muted', { style: { marginTop: 0 } }, 'Mark anyone out for the whole tournament here, then adjust game by game in each game’s setup. ',
+      `Owed time shown is what each player is owed going into ${nextIdx >= 0 ? gameLabel(games[nextIdx], nextIdx) : 'the next game'}; it builds up from shortfalls in finished games, and you can change it by hand.`),
     h('div.list', players.map((p) => h('div.list-item',
       h('span.jersey', p.jersey || '–'),
       h('div.grow',
@@ -401,8 +414,10 @@ function playersTab({ tournament, players, games }) {
           onclick: async () => {
             const v = await owedSheet(displayName(p), owed[p.id] || 0);
             if (v === undefined) return;
-            tournament.owedAdjustments = { ...owed, [p.id]: v };
-            if (!v) delete tournament.owedAdjustments[p.id];
+            // Edits apply before the next game not yet played; older single values become edits.
+            const edits = owedEdits(tournament).filter((e) => !(e.playerId === p.id && e.beforeGameId === nextGameId)).map(({ legacy, ...e }) => e);
+            tournament.owedEdits = [...edits, { playerId: p.id, beforeGameId: nextGameId, seconds: v }];
+            tournament.owedAdjustments = {};
             await saveTournament(tournament);
             refresh();
           },
@@ -416,7 +431,7 @@ function playersTab({ tournament, players, games }) {
           refresh();
         },
       }, out[p.id] ? 'Out' : 'In')))),
-    h('p.small.muted', `${players.length - outCount} in, ${outCount} out for the tournament. Owed time builds up automatically once games are played (step 5); you can also set it by hand.`),
+    h('p.small.muted', `${players.length - outCount} in, ${outCount} out for the tournament.`),
   );
 }
 

@@ -497,3 +497,16 @@ td.amber { color: var(--warn); font-weight: 700; }
 .ft-ahead.ahead { font-weight: 900; color: #374151; }
 .bt-badge.ahead { font-weight: 900; color: var(--text); }
 .recent { margin-top: 6px; }
+
+/* ================= Step 5: break screen and Summary ================= */
+.bk-tag { margin-top: 2px; padding: 1px 6px; border-radius: 6px; font: 800 12px var(--mono); }
+.bk-tag.behind { background: var(--bad); color: #fff; }
+.bk-tag.ahead { background: #e5e7eb; color: #374151; }
+.score-table { margin: 10px auto 0; max-width: 360px; }
+.score-table th, .score-table td { text-align: center; }
+.summary-table td, .summary-table th { padding: 8px 8px; font-size: 14px; }
+.summary-table .pcell { min-width: 90px; }
+.summary-table td.red { color: var(--bad); font-weight: 800; }
+.summary-table td.amber { color: var(--warn); font-weight: 800; }
+.snap-table td, .snap-table th { padding: 7px 8px; }
+.snap-table td.ahead { color: #6b7280; }

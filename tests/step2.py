@@ -160,7 +160,7 @@ with sync_playwright() as p:
     check('Out for this game' in page.locator('.list-item:has-text("Bea")').inner_text(), 'Bea out for game 2')
     check(page.locator('.slot-tile:has-text("Bea")').count() == 0, 'Bea removed from lineup')
     # Suggest lineup fills the gap
-    page.click('text=Suggest lineup'); page.wait_for_timeout(500)
+    page.click('button:has-text("Suggest lineup")'); page.wait_for_timeout(500)
     check(page.locator('.slot-tile.empty').count() == 0, 'suggest fills every spot')
     check(page.locator('.slot-tile:has-text("Eli")').count() == 1, 'owed player (Eli) starts in suggestion')
     # Tap slot -> pick player

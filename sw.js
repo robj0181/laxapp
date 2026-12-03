@@ -1,7 +1,7 @@
 // Service worker: caches the whole app so it runs with no signal at the field.
 // Bump VERSION whenever any file changes. A new version waits and only takes
 // over when the coach taps "Update" (never in the middle of a game).
-const VERSION = 'lax-v0.4.1';
+const VERSION = 'lax-v0.5.0';
 const FILES = [
   './',
   'index.html',
@@ -27,6 +27,8 @@ const FILES = [
   'js/lineup.js',
   'js/engine.js',
   'js/screens/live.js',
+  'js/screens/summary.js',
+  'js/owed.js',
   'icons/icon-192.png',
   'icons/icon-512.png',
   'icons/apple-touch-icon.png',
