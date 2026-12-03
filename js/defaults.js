@@ -11,7 +11,7 @@ export const FORMATS = {
     shotClockOn: true,          // panel available, hidden by default on the Game screen
     shotClockSec: 30,
     restartLabel: 'Faceoff',
-    positions: ['A', 'D'],      // + Flex per game
+    positions: ['A', 'D', 'G'], // + Flex per game
   },
   field: {
     label: 'Field',
@@ -23,11 +23,11 @@ export const FORMATS = {
     shotClockOn: false,
     shotClockSec: 60,
     restartLabel: 'Faceoff',    // or 'Draw' for girls' field
-    positions: ['A', 'M', 'D'],
+    positions: ['A', 'M', 'D', 'G'],
   },
 };
 
-export const POSITION_NAMES = { A: 'Attack', M: 'Midfield', D: 'Defense', F: 'Flex' };
+export const POSITION_NAMES = { A: 'Attack', M: 'Midfield', D: 'Defense', G: 'Goalie', F: 'Flex' };
 
 // Named slots. Sixes has two formations; field has one fixed set of nine.
 export const SIXES_FORMATIONS = {
@@ -52,13 +52,14 @@ export const KEY_PLAYS = [
   { id: 'save', label: 'Save' },
 ];
 
+// The first preset is the out-of-the-box team color.
 export const COLOR_PRESETS = [
+  { name: 'Navy & Gold', primary: '#14213d', accent: '#f5b700' },
   { name: 'Forest', primary: '#14532d', accent: '#fbbf24' },
-  { name: 'Navy', primary: '#1e3a8a', accent: '#f97316' },
+  { name: 'Navy & Orange', primary: '#1e3a8a', accent: '#f97316' },
   { name: 'Maroon', primary: '#7f1d1d', accent: '#e5e7eb' },
   { name: 'Royal', primary: '#1d4ed8', accent: '#facc15' },
   { name: 'Black', primary: '#111827', accent: '#22c55e' },
-  { name: 'Purple', primary: '#5b21b6', accent: '#fcd34d' },
 ];
 
 export function defaultTeam() {

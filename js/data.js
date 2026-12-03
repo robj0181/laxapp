@@ -34,10 +34,15 @@ export async function getPlayers() {
 export function comparePlayers(a, b) {
   const ja = Number.isFinite(+a.jersey) && a.jersey !== '' ? +a.jersey : 9999;
   const jb = Number.isFinite(+b.jersey) && b.jersey !== '' ? +b.jersey : 9999;
-  return ja - jb || displayName(a).localeCompare(displayName(b));
+  return ja - jb || fullName(a).localeCompare(fullName(b));
 }
+/** Short name for tiles: nickname, else first name. */
 export function displayName(p) {
   return (p.nickname || p.firstName || '').trim() || 'Player';
+}
+/** First and last name, e.g. for the roster and reports. */
+export function fullName(p) {
+  return [p.firstName, p.lastName].map((x) => (x || '').trim()).filter(Boolean).join(' ') || displayName(p);
 }
 export const savePlayer = (p) => saveRecord('players', p);
 

@@ -1,9 +1,9 @@
 /* Lacrosse Rotation Tracker — base styles.
    Team colors come in as --primary / --accent. Status colors are fixed. */
 :root {
-  --primary: #14532d;
+  --primary: #14213d;
   --on-primary: #fff;
-  --accent: #fbbf24;
+  --accent: #f5b700;
   --on-accent: #000;
 
   --ok: #16a34a;       /* green: fresh */
@@ -179,6 +179,7 @@ input[type=color] { width: 64px; height: var(--tap); padding: 2px; border: 1px s
 }
 .badge .fmt { font-weight: 500; color: var(--muted); margin-right: 3px; }
 .badge.g { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+.badge.g .fmt { color: inherit; opacity: .75; }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; background: var(--surface-2); font-size: 14px; font-weight: 600; }
 
 /* ---- Color swatches ---- */
