@@ -13,8 +13,9 @@ import * as tournament from './screens/tournament.js';
 import * as game from './screens/game.js';
 import * as live from './screens/live.js';
 import * as summary from './screens/summary.js';
+import * as reports from './screens/reports.js';
 
-export const APP_VERSION = '0.5.3';
+export const APP_VERSION = '0.6.0';
 
 const ROUTES = {
   '': home,
@@ -25,6 +26,8 @@ const ROUTES = {
   g: game,
   live,
   summary,
+  reports,
+  report: reports,
 };
 
 export const appState = {

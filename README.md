@@ -2,7 +2,7 @@
 
 Offline-first web app (PWA) for running substitutions and playing time at lacrosse tournaments. Stage 1: single phone.
 
-**Built so far (Stage 1, steps 0–5)**
+**Built so far (Stage 1, steps 0–6: complete)**
 - Foundation: IndexedDB storage, append-only game event log, offline service worker, JSON backup and import.
 - Settings and Roster: team, colors, coaches, format presets, playing-time settings, key-play buttons; players with first/last name, nickname, jersey and a default position per format (Goalie included).
 - Tournaments: games (add, edit, reorder), tournament availability, owed time, format settings, a lineup grid for every period of every game, per-game positions, start counts with outliers, Auto-plan, and Blue/Gold-style lines (attack, defense and midfield units set once per tournament).
@@ -19,12 +19,14 @@ Positions are defaults only: any player can be put in any slot, or in goal, for 
 - Summary after each game: score by period; per player field and goal time, shifts, average and longest shift, result against fair share, owed time carried to the next game, goals, assists, points, shots, faceoffs, GB, takeaways, caused turnovers, turnovers, saves, custom plays and plus/minus; backup prompt at the end of each game and tournament.
 - Owed time: shortfalls carry from game to game within a tournament (raising par and lineup priority), can be edited by hand, and reset with each new tournament.
 
-Next: step 6 (reports, shift chart, CSV and PDF/image sharing).
+- Reports: **minutes by player, game by game, with the tournament total and owed time** (the main report); **Alerts** listing players meaningfully under or over their fair share (tap one for their minutes); tap any player for minutes by game and by position; minutes by position; stats; per game, the minutes table and a shift chart. Share any report as CSV, image (PNG) or PDF (print sheet).
+
+Next: Stage 2 (sync and Viewer phones), when you're ready.
 
 ## Tests
 
-- `node --test tests/lineup.test.mjs tests/engine.test.mjs tests/owed.test.mjs`: lineup, Auto-plan and time-engine logic.
-- `python3 tests/smoke.py .`, `python3 tests/step2.py .`, `python3 tests/step3.py .`, `python3 tests/step4.py .` and `python3 tests/step5.py .`: browser tests (need Playwright with Chromium; step 3 uses a simulated clock).
+- `node --test tests/*.test.mjs`: lineup, Auto-plan and time-engine logic.
+- `python3 tests/smoke.py .`, `python3 tests/step2.py .`, `python3 tests/step3.py .`, `python3 tests/step4.py .`, `python3 tests/step5.py .` and `python3 tests/step6.py .`: browser tests (need Playwright with Chromium; step 3 uses a simulated clock).
 
 ## Putting it on GitHub Pages (from Windows)
 

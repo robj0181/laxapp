@@ -527,3 +527,45 @@ td.amber { color: var(--warn); font-weight: 700; }
 .pa-text { flex: 1; font-size: 26px; font-weight: 900; }
 .pa-ok { min-width: 76px; min-height: 56px; border: 0; border-radius: 12px; background: #fff; color: #111; font-size: 20px; font-weight: 900; cursor: pointer; }
 @keyframes alertpulse { 50% { transform: scale(1.03); } }
+
+/* ================= Step 6: reports ================= */
+.report-table td, .report-table th { padding: 8px 9px; font-size: 14px; }
+.report-table tr.tappable { cursor: pointer; }
+.report-table tr.tappable:active td, .report-table tr.tappable:active th { background: var(--surface-2); }
+.report-table tr.flag-red td:nth-child(5) { color: var(--bad); font-weight: 800; }
+.report-table tr.flag-amber td:nth-child(5) { color: var(--warn); font-weight: 800; }
+.share-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 16px 0 8px; }
+.share-bar .btn { min-height: 48px; flex: 1; }
+.alert-item { border-left: 6px solid transparent; }
+.alert-item.lvl-red { border-left-color: var(--bad); }
+.alert-item.lvl-amber { border-left-color: var(--warn); }
+.alert-item.lvl-ahead { border-left-color: #6b7280; }
+.alert-gap { font: 800 17px var(--mono); }
+.lvl-red .alert-gap { color: var(--bad); }
+.lvl-amber .alert-gap { color: var(--warn); }
+.lvl-ahead .alert-gap { color: #374151; }
+.score-card { margin-bottom: 10px; }
+.chart-wrap { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; overflow-x: auto; }
+.shift-chart { width: 100%; height: auto; display: block; }
+.shift-chart .sc-label { font: 11px var(--font); fill: var(--text); }
+.shift-chart .sc-head { font: 700 12px var(--font); fill: var(--muted); }
+.shift-chart .sc-track { fill: var(--surface-2); }
+.print-title { display: none; }
+
+/* Print / PDF: just the report */
+@page { size: landscape; margin: 10mm; }
+@media print {
+  #appbar, .no-print, #toast-host, #sheet-host, .banner, .share-bar { display: none !important; }
+  body, main { background: #fff !important; color: #000 !important; }
+  main { padding: 0 !important; max-width: none !important; }
+  .print-title { display: block; font-size: 16px; margin: 0 0 8px; }
+  .grid-wrap, .chart-wrap { overflow: visible !important; border: 0 !important; }
+  table.plan { width: 100% !important; font-size: 11px; }
+  table.plan .sticky { position: static !important; }
+  .report-table td, .report-table th { padding: 4px 6px; font-size: 11px; }
+  .card { border: 0 !important; padding: 0 !important; }
+  .list-item { min-height: 0 !important; padding: 4px 0 !important; break-inside: avoid; }
+  tr { break-inside: avoid; }
+}
+
+.report-table th .th-sub { display: block; font-size: 10px; font-weight: 600; color: var(--muted); text-transform: none; letter-spacing: 0; max-width: 80px; overflow: hidden; text-overflow: ellipsis; }

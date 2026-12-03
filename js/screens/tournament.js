@@ -39,7 +39,11 @@ export async function render({ params }) {
   }
   const { tournament } = data;
   const tab = TABS.some((t) => t.id === tabParam) ? tabParam : (data.games.length ? 'lineups' : 'games');
-  setHeader({ title: tournament.name || 'Tournament', back: '#/tournaments' });
+  setHeader({
+    title: tournament.name || 'Tournament',
+    back: '#/tournaments',
+    actions: [h('a.icon-btn', { href: `#/report/t/${tournament.id}`, 'aria-label': 'Tournament report' }, 'Report')],
+  });
   data.lookup = makeRosterLookup(data);
   data.columns = tournamentColumns(tournament, data.games);
   data.owed = await tournamentOwed(data);

@@ -227,6 +227,20 @@ export function computeGame({ events, clock, players, isAvailableBase, designate
   return { clock, onField, players: P, fairShare, eligibleIds: new Set(eligible.map((p) => p.id)), designatedGoalies };
 }
 
+// ---------------------------------------------------------------- Designated goalies
+
+/**
+ * A game's goalies, who are left out of fair share: whoever the plan puts in
+ * goal for any period, plus anyone who actually started a period in goal
+ * (so a goalie change made on the day counts without editing the plan).
+ * A skater who subs into goal mid-period isn't made a goalie by that.
+ */
+export function designatedGoalies(gameId, lineups, events) {
+  const out = new Set(Object.values(lineups || {}).filter((l) => l.gameId === gameId && l.goalieId).map((l) => l.goalieId));
+  for (const e of events || []) if (e.kind === 'sub' && e.slot === 'G' && !e.playerOut) out.add(e.playerIn);
+  return out;
+}
+
 // ---------------------------------------------------------------- Shift colors
 
 export function shiftColor(sec, rotation) {

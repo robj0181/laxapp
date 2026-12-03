@@ -5,7 +5,7 @@ import { h, setHeader, toast } from '../ui.js';
 import { loadTournament, displayName, periodShort } from '../data.js';
 import { get as dbGet, getMeta } from '../db.js';
 import { getGameEvents, resolveEvents } from '../events.js';
-import { clockAt, computeGame, computeStats } from '../engine.js';
+import { clockAt, computeGame, computeStats, designatedGoalies } from '../engine.js';
 import { makeRosterLookup } from '../lineup.js';
 import { tournamentOwed } from '../owed.js';
 import { mmss } from '../format.js';
@@ -26,10 +26,9 @@ export async function gameResult(gameId) {
   const events = resolveEvents(raw);
   const periods = tournament.formatSettings.periods;
   const clock = clockAt(events, { L: game.periodLengthSec, periods }, Date.now());
-  const designatedGoalies = new Set(Object.values(data.lineups).filter((l) => l.gameId === gameId && l.goalieId).map((l) => l.goalieId));
   const state = computeGame({
     events, clock, players, isAvailableBase: (id) => lookup.isAvailable(gameId, id),
-    designatedGoalies, owed: owed.before[gameId] || {}, settings: team.defaults,
+    designatedGoalies: designatedGoalies(gameId, data.lineups, events), owed: owed.before[gameId] || {}, settings: team.defaults,
   });
   const stats = computeStats(events);
   const lastWall = raw.reduce((m, e) => Math.max(m, e.wallTime), 0);
@@ -141,6 +140,6 @@ export async function render({ params }) {
         },
       }, 'Reset game…'),
       h('p.small.muted', 'Clears this game’s record so it can be started over. Asks twice.')),
-    h('p.small.muted', 'Sharing and CSV export come with Reports (step 6).'),
+    h('a.btn.primary.block', { href: `#/report/g/${game.id}`, style: { marginTop: '8px' } }, 'Full report: minutes, alerts, shift chart, sharing'),
   );
 }

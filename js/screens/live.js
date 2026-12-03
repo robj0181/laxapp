@@ -8,7 +8,7 @@ import {
 } from '../data.js';
 import { get as dbGet } from '../db.js';
 import { appendEvent, amendEvent, voidEvent, getGameEvents, resolveEvents } from '../events.js';
-import { clockAt, computeGame, shiftColor, benchOrder, nextUp, lastUndoable, computeStats } from '../engine.js';
+import { clockAt, computeGame, shiftColor, benchOrder, nextUp, lastUndoable, computeStats, designatedGoalies } from '../engine.js';
 import { KEY_PLAYS } from '../defaults.js';
 import { tournamentOwed } from '../owed.js';
 import {
@@ -85,7 +85,7 @@ async function reload() {
   c.lookup = makeRosterLookup(data);
   c.posOf = (id) => c.lookup.posOf(c.game.id, id, c.period || 1);
   c.game = data.games.find((g) => g.id === c.game.id) || c.game;
-  c.designatedGoalies = new Set(Object.values(data.lineups).filter((l) => l.gameId === c.game.id && l.goalieId).map((l) => l.goalieId));
+  c.designatedGoalies = designatedGoalies(c.game.id, data.lineups, c.events);
   build();
 }
 

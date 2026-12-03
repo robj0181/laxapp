@@ -44,7 +44,7 @@ export async function render({ team }) {
     h('div.nav-grid',
       h('a.nav-tile', { href: '#/roster' }, h('strong', 'Roster'), h('span', `${players.length} player${players.length === 1 ? '' : 's'}`)),
       h('a.nav-tile', { href: '#/tournaments' }, h('strong', 'Tournaments'), h('span', tournaments.length ? `${tournaments.length} set up` : 'Plan games and lineups')),
-      h('div.nav-tile.soon', { 'aria-disabled': 'true' }, h('strong', 'Reports'), h('span', 'Coming in step 6')),
+      h('a.nav-tile', { href: '#/reports' }, h('strong', 'Reports'), h('span', 'Minutes, alerts, shift charts')),
       h('a.nav-tile', { href: '#/settings' }, h('strong', 'Settings'), h('span', `Last backup: ${formatDateTime(lastBackupAt)}`)),
     ),
   );

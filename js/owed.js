@@ -11,7 +11,7 @@
 // - The coach can set a player's owed time by hand; an edit applies
 //   before a given game and replaces the carried value from there on.
 import { getGameEvents, resolveEvents } from './events.js';
-import { clockAt, computeGame } from './engine.js';
+import { clockAt, computeGame, designatedGoalies } from './engine.js';
 import { makeRosterLookup } from './lineup.js';
 
 /** Coach edits: [{playerId, beforeGameId, seconds}]; old builds stored owedAdjustments {pid: sec}. */
@@ -78,10 +78,9 @@ export async function tournamentOwed(data) {
     const events = resolveEvents(await getGameEvents(gid));
     const clock = clockAt(events, { L: game.periodLengthSec, periods: tournament.formatSettings.periods }, Date.now());
     if (clock.phase !== 'final') continue;
-    const designatedGoalies = new Set(Object.values(data.lineups).filter((l) => l.gameId === gid && l.goalieId).map((l) => l.goalieId));
     const s = computeGame({
       events, clock, players, isAvailableBase: (id) => lookup.isAvailable(gid, id),
-      designatedGoalies, owed: chainSoFar.before[gid] || {}, settings: team.defaults,
+      designatedGoalies: designatedGoalies(gid, data.lineups, events), owed: chainSoFar.before[gid] || {}, settings: team.defaults,
     });
     results[gid] = Object.fromEntries([...s.players.values()].map((p) => [p.id, { eligible: p.par != null, deficit: p.deficit }]));
   }

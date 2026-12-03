@@ -190,3 +190,13 @@ test('stats: goals count as shots, assists, plus/minus, custom plays, undo of a 
   const batch = lastUndoable([goal, assist]);
   assert.equal(batch.length, 2);
 });
+
+import { designatedGoalies } from '../js/engine.js';
+test('goalies: planned, or started a period in goal; a mid-period sub into goal does not count', () => {
+  const lineups = { 'G1:1': { gameId: 'G1', goalieId: 'g1' } };
+  const events = [
+    { kind: 'sub', slot: 'G', playerIn: 'g2', playerOut: null }, // started period 2 in goal, not planned
+    { kind: 'sub', slot: 'G', playerIn: 'd5', playerOut: 'g2' }, // emergency sub into goal
+  ];
+  assert.deepEqual([...designatedGoalies('G1', lineups, events)].sort(), ['g1', 'g2']);
+});
