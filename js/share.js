@@ -1,15 +1,20 @@
-// Host side of multi-phone games (Stage 2: one-way sync to Viewer phones).
+// Host side of multi-phone sharing (Stage 2: one-way sync to Viewer phones,
+// plus notes from viewers).
 //
-// Turning sharing on for a game creates a "room" in Firebase:
-//   /games/{room}/meta   {hostUid, expiresAt}        (plain: the rules need it)
-//   /games/{room}/ctx    encrypted game context      (ids only, no names)
-//   /games/{room}/events/{eventId}  encrypted events
-// The room id and the game key only travel in the QR code. Names travel in
-// the QR code too (after the '#'), never to Firebase.
+// Sharing is per SEASON or TOURNAMENT: one QR scan follows every game in it,
+// including games added later. One "room" in Firebase per shared season or
+// tournament:
+//   /games/{room}/meta                   {hostUid, expiresAt}   (plain: the rules need it)
+//   /games/{room}/ctx                    encrypted context: ids only, no names
+//   /games/{room}/events/{gameId}/{id}   encrypted game events
+//   /games/{room}/notes/{gameId}/{id}    encrypted notes written by viewers
+// Each game's events and notes are deleted from the cloud 7 days after that
+// game ends; the room itself expires 7 days after the last game (the rules
+// refuse reads after that). The room id, the key and all names travel only in
+// the QR code. This phone always keeps everything.
 //
-// Events are always saved on the phone first; the outbox uploads them after,
-// so GO and GOAL never wait for the network. Anything not yet uploaded is
-// retried when signal returns.
+// Events are saved on the phone first; the outbox uploads them after, so GO
+// and GOAL never wait for the network.
 import { get as dbGet, getMeta, setMeta, tx, META_STORE } from './db.js';
 import { getGameEvents, importNotes } from './events.js';
 import { loadTournament, displayName } from './data.js';
@@ -17,12 +22,14 @@ import { tournamentOwed } from './owed.js';
 import { createCloud, CloudError } from './cloud.js';
 import { cloudConfig } from './cloud-config.js';
 import { encryptJson, decryptJson, randomId, newKeyText, packJson, shortUuid } from './crypto.js';
+import { gameRoles } from './roles.js';
 
 const DAY = 24 * 60 * 60 * 1000;
+export const KEEP_AFTER_GAME = 7 * DAY;
 const MAX_AHEAD = 59 * DAY; // the database rules refuse expiry dates more than 60 days ahead
 const CHUNK = 100;
 
-export const shareKey = (gameId) => `share:${gameId}`;
+export const shareKey = (tournamentId) => `share:t:${tournamentId}`;
 export const syncConfigured = () => !!cloudConfig();
 
 let cloud = null;
@@ -36,118 +43,148 @@ export function hostCloud() {
   return cloud;
 }
 
-export const getShare = (gameId) => getMeta(shareKey(gameId), null);
-const saveShare = (share) => setMeta(shareKey(share.gameId), share);
+export const getShare = (tournamentId) => getMeta(shareKey(tournamentId), null);
+const saveShare = (share) => setMeta(shareKey(share.tournamentId), share);
 
-export async function listShares() {
-  const rows = await tx(META_STORE, 'readonly', (s, p) => p(s[META_STORE].getAll()));
-  return rows.filter((r) => r.key.startsWith('share:')).map((r) => r.value);
+/** The share a game belongs to (its season or tournament), if any. */
+export async function getShareForGame(gameId) {
+  const game = await dbGet('games', gameId);
+  return game ? getShare(game.tournamentId) : null;
 }
 
-/** 7 days after the tournament's end date (or the last activity, if later). */
-export function expiryFor(tournament, now = Date.now()) {
-  let end = now;
-  if (tournament && /^\d{4}-\d{2}-\d{2}$/.test(tournament.endDate || '')) {
-    const [y, m, d] = tournament.endDate.split('-').map(Number);
-    end = Math.max(end, new Date(y, m - 1, d, 23, 59, 59).getTime());
+async function allShareRows() {
+  return (await tx(META_STORE, 'readonly', (s, p) => p(s[META_STORE].getAll()))).filter((r) => r.key.startsWith('share:'));
+}
+export async function listShares() {
+  return (await allShareRows()).filter((r) => r.key.startsWith('share:t:')).map((r) => r.value);
+}
+
+// ---------------------------------------------------------------- dates
+
+const dayEnd = (iso) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '');
+  return m ? new Date(+m[1], +m[2] - 1, +m[3], 23, 59, 59).getTime() : null;
+};
+
+/** When a game's cloud copy is deleted: 7 days after it ends (null = not finished). */
+export function gameExpiry(game, events) {
+  if (!game || game.status !== 'final') return null;
+  const last = events.reduce((m, e) => Math.max(m, e.wallTime || 0), 0);
+  const end = last || dayEnd(game.startTime) || null;
+  return end ? end + KEEP_AFTER_GAME : null;
+}
+
+/**
+ * When the whole room expires: 7 days after the last game (finished, or
+ * planned on a date), and never before 7 days from now while it's in use.
+ */
+export function roomExpiry(games, eventsByGame, now = Date.now()) {
+  let end = now + KEEP_AFTER_GAME;
+  for (const g of games) {
+    const fin = gameExpiry(g, eventsByGame[g.id] || []);
+    if (fin) end = Math.max(end, fin);
+    else if (dayEnd(g.startTime)) end = Math.max(end, dayEnd(g.startTime) + KEEP_AFTER_GAME);
   }
-  return Math.min(end + 7 * DAY, now + MAX_AHEAD);
+  return Math.min(end, now + MAX_AHEAD);
 }
 
 // ---------------------------------------------------------------- what viewers get
 
 /**
- * The encrypted game context: everything a viewer's engines need besides the
- * events, by id only. No names: not the players', the coaches', the
- * tournament's or the opponent's.
+ * The encrypted context: everything a viewer's engines need besides the
+ * events, by id only. No names of anyone or anything, and no jersey numbers.
+ * Games whose cloud copy was removed are left out (viewers keep their copy).
  */
-export function buildContext(data, owed, gameId) {
+export function buildContext(data, owed, { skip = [] } = {}) {
   const { tournament, games, players, entries, lineups, team } = data;
-  const index = games.findIndex((g) => g.id === gameId);
-  const game = games[index];
   const avail = Object.fromEntries(Object.entries(tournament.tournamentAvailability || {}).filter(([, v]) => v));
   return {
-    v: 1,
+    v: 2,
     tournamentId: tournament.id,
     kind: tournament.kind === 'season' ? 'season' : 'tournament',
     format: tournament.format,
     formatSettings: tournament.formatSettings,
     tournamentAvailability: avail,
-    game: { id: game.id, index, periodLengthSec: game.periodLengthSec, status: game.status },
     players: players.map((p) => ({ id: p.id, defaultSixesPos: p.defaultSixesPos || null, defaultFieldPos: p.defaultFieldPos || null })),
-    entries: entries.filter((e) => e.gameId === gameId)
-      .map(({ id, gameId: g, playerId, available, positions, gamePosition }) => ({ id, gameId: g, playerId, available, positions, gamePosition })),
-    lineups: Object.values(lineups).filter((l) => l.gameId === gameId),
-    owedBefore: owed.before[gameId] || {},
-    owedAfter: owed.after[gameId] || {},
     settings: {
       flags: team.defaults.flags,
       rotation: team.defaults.rotation,
       keyPlays: team.defaults.keyPlays,
       customPlays: team.defaults.customPlays || [],
     },
+    games: games.map((game, index) => ({ game, index })).filter(({ game }) => !skip.includes(game.id)).map(({ game, index }) => ({
+      id: game.id,
+      index,
+      periodLengthSec: game.periodLengthSec,
+      status: game.status,
+      startTime: game.startTime || '',
+      // Roles for this game, by coach id (coach names travel in the QR code).
+      roles: Object.fromEntries((team.coaches || []).map((c) => [c.id, gameRoles(game, c)])),
+      entries: entries.filter((e) => e.gameId === game.id)
+        .map(({ id, gameId: g, playerId, available, positions, gamePosition }) => ({ id, gameId: g, playerId, available, positions, gamePosition })),
+      lineups: Object.values(lineups).filter((l) => l.gameId === game.id),
+      owedBefore: owed.before[game.id] || {},
+      owedAfter: owed.after[game.id] || {},
+    })),
   };
 }
 
+/** Short key for a game id in the QR code (8 characters is plenty within one season). */
+export const gameTag = (id) => shortUuid(id).slice(0, 8);
+
 /** What travels only in the QR code: names and the team's look. */
-export function buildPayload(data, gameId) {
+export function buildPayload(data) {
   const { tournament, games, players, team } = data;
-  const index = games.findIndex((g) => g.id === gameId);
-  const game = games[index];
   return {
-    v: 1,
+    v: 2,
     team: team.name || '',
     colors: [team.primary, team.accent],
     tournament: tournament.name || '',
-    opponent: game ? game.opponent || '' : '',
-    coaches: (team.coaches || []).map((c) => c.name).filter(Boolean),
+    coaches: (team.coaches || []).filter((c) => c.name).map((c) => [shortUuid(c.id), c.name]),
     roster: players.map((p) => [shortUuid(p.id), p.jersey || '', displayName(p)]),
+    opponents: Object.fromEntries(games.filter((g) => g.opponent).map((g) => [gameTag(g.id), g.opponent])),
   };
 }
 
 export function joinUrl(share, packed) {
-  const base = `${location.origin}${location.pathname}`;
-  return `${base}#/join/${share.room}/${share.key}/${packed}`;
+  return `${location.origin}${location.pathname}#/join/${share.room}/${share.key}/${packed}`;
 }
 
-/** The link (and QR text) for a shared game, built fresh so the roster is current. */
-export async function shareLink(gameId) {
-  const share = await getShare(gameId);
+/** The link (and QR text), built fresh so the roster, coaches and opponents are current. */
+export async function shareLink(tournamentId) {
+  const share = await getShare(tournamentId);
   if (!share) return null;
-  const game = await dbGet('games', gameId);
-  const data = await loadTournament(game.tournamentId);
-  return joinUrl(share, await packJson(buildPayload(data, gameId)));
+  const data = await loadTournament(tournamentId);
+  return joinUrl(share, await packJson(buildPayload(data)));
 }
 
 // ---------------------------------------------------------------- start / stop
 
-/** Turn sharing on for a game (works offline; uploads when signal returns). */
-export async function startShare(gameId) {
+/** Turn sharing on for a season or tournament (works offline; uploads when signal returns). */
+export async function startShare(tournamentId) {
   if (!syncConfigured()) throw new Error('Multi-phone sync isn’t set up yet (no Firebase settings in this copy of the app).');
-  const existing = await getShare(gameId);
-  if (existing && !existing.deleted) return existing;
-  const game = await dbGet('games', gameId);
-  const data = await loadTournament(game.tournamentId);
+  const existing = await getShare(tournamentId);
+  if (existing) return existing;
   const share = {
-    gameId,
-    tournamentId: game.tournamentId,
+    tournamentId,
     room: randomId(),
     key: newKeyText(),
     createdAt: Date.now(),
-    expiresAt: expiryFor(data.tournament),
+    expiresAt: Date.now() + KEEP_AFTER_GAME,
     hostUid: null,
     metaExpiresAt: 0,
     ctxJson: '',
     uploaded: [],
+    removedGames: [], // games whose cloud copy has been deleted
   };
   await saveShare(share);
-  scheduleSync(gameId, 0);
+  scheduleSync(tournamentId, 0);
   return share;
 }
 
-/** Remove the cloud copy now. The phone keeps everything. */
-export async function deleteShare(gameId) {
-  const share = await getShare(gameId);
+/** Stop sharing: remove the whole cloud copy now. The phone keeps everything. */
+export async function deleteShare(tournamentId) {
+  const share = await getShare(tournamentId);
   if (!share) return;
   if (share.hostUid) {
     try {
@@ -156,130 +193,172 @@ export async function deleteShare(gameId) {
       if (!(err instanceof CloudError) || !err.denied) throw err; // offline: try again later
     }
   }
-  await tx(META_STORE, 'readwrite', (s, p) => p(s[META_STORE].delete(shareKey(gameId))));
-  stopNotes(gameId);
-  setStatus(gameId, null);
+  await tx(META_STORE, 'readwrite', (s, p) => p(s[META_STORE].delete(shareKey(tournamentId))));
+  stopNotes(tournamentId);
+  setStatus(tournamentId, null);
 }
 
-/** On app open: delete the cloud copy of games past their expiry date. */
+/** Remove one game's cloud copy now (it won't be uploaded again). */
+export async function deleteGameCloud(gameId) {
+  const game = await dbGet('games', gameId);
+  const share = game ? await getShare(game.tournamentId) : null;
+  if (!share) return;
+  if (share.hostUid) {
+    const c = hostCloud();
+    await c.del(`games/${share.room}/events/${gameId}`);
+    await c.del(`games/${share.room}/notes/${gameId}`);
+  }
+  await patchShare(game.tournamentId, (cur) => ({ removedGames: [...new Set([...(cur.removedGames || []), gameId])] }));
+  scheduleSync(game.tournamentId, 0); // drop it from the context too
+}
+
+/** On app open: delete rooms past their expiry date, and rooms from the old per-game sharing. */
 export async function cleanupExpired(now = Date.now()) {
   if (!syncConfigured()) return 0;
   let n = 0;
-  for (const share of await listShares()) {
-    if (share.expiresAt > now) continue;
-    try { await deleteShare(share.gameId); n++; } catch { /* no signal: next time */ }
+  for (const row of await allShareRows()) {
+    const share = row.value;
+    const legacy = !row.key.startsWith('share:t:');
+    if (!legacy && share.expiresAt > now) continue;
+    try {
+      if (share.hostUid) {
+        try { await hostCloud().del(`games/${share.room}`); } catch (err) { if (!(err instanceof CloudError) || !err.denied) throw err; }
+      }
+      await tx(META_STORE, 'readwrite', (s, p) => p(s[META_STORE].delete(row.key)));
+      if (!legacy) { stopNotes(share.tournamentId); setStatus(share.tournamentId, null); }
+      n++;
+    } catch { /* no signal: next time */ }
   }
   return n;
 }
 
 // ---------------------------------------------------------------- outbox
 
-const status = new Map(); // gameId -> {state, pending, error}
-export const syncStatus = (gameId) => status.get(gameId) || null;
+const status = new Map(); // tournamentId -> {state, pending, error}
+export const syncStatus = (tournamentId) => status.get(tournamentId) || null;
 
-function setStatus(gameId, s) {
-  if (s) status.set(gameId, s); else status.delete(gameId);
-  window.dispatchEvent(new CustomEvent('lax:sync', { detail: { gameId, status: s } }));
+function setStatus(tournamentId, s) {
+  if (s) status.set(tournamentId, s); else status.delete(tournamentId);
+  window.dispatchEvent(new CustomEvent('lax:sync', { detail: { tournamentId, status: s } }));
 }
 
-const running = new Map(); // gameId -> promise
+const running = new Map();
 const timers = new Map();
 const backoff = new Map();
 
-export function scheduleSync(gameId, delay = 300) {
-  clearTimeout(timers.get(gameId));
-  timers.set(gameId, setTimeout(() => { timers.delete(gameId); syncGame(gameId); }, delay));
+export function scheduleSync(tournamentId, delay = 300) {
+  clearTimeout(timers.get(tournamentId));
+  timers.set(tournamentId, setTimeout(() => { timers.delete(tournamentId); syncShare(tournamentId); }, delay));
 }
 
-/** Upload whatever this game still needs to (one run at a time per game). */
-export function syncGame(gameId) {
-  if (running.has(gameId)) {
-    // Run once more after the current pass, to pick up anything new.
-    const next = running.get(gameId).then(() => runSync(gameId));
-    running.set(gameId, next);
+/** Upload whatever a shared season/tournament still needs (one run at a time). */
+export function syncShare(tournamentId) {
+  if (running.has(tournamentId)) {
+    const next = running.get(tournamentId).then(() => runSync(tournamentId));
+    running.set(tournamentId, next);
     return next;
   }
-  const p = runSync(gameId).finally(() => { if (running.get(gameId) === p) running.delete(gameId); });
-  running.set(gameId, p);
+  const p = runSync(tournamentId).finally(() => { if (running.get(tournamentId) === p) running.delete(tournamentId); });
+  running.set(tournamentId, p);
   return p;
 }
 
-async function runSync(gameId) {
-  let share = await getShare(gameId);
-  if (!share || share.deleted || share.broken) return;
-  if (share.expiresAt <= Date.now()) { setStatus(gameId, { state: 'expired', pending: 0 }); return; }
-  const raw = await getGameEvents(gameId);
-  const done = new Set(share.uploaded);
-  const pending = raw.filter((e) => !done.has(e.id));
-  setStatus(gameId, { state: 'uploading', pending: pending.length });
+async function patchShare(tournamentId, changes) {
+  const cur = await getShare(tournamentId);
+  if (!cur) return null;
+  const next = { ...cur, ...(typeof changes === 'function' ? changes(cur) : changes) };
+  await saveShare(next);
+  return next;
+}
+
+async function runSync(tournamentId) {
+  let share = await getShare(tournamentId);
+  if (!share || share.broken) return;
+  if (share.hostUid && share.expiresAt <= Date.now()) { setStatus(tournamentId, { state: 'expired', pending: 0 }); return; }
+  const data = await loadTournament(tournamentId);
+  if (!data) return;
+  const eventsByGame = {};
+  for (const g of data.games) eventsByGame[g.id] = await getGameEvents(g.id);
+  const countPending = (sh) => {
+    const done = new Set(sh.uploaded);
+    return data.games.filter((g) => !(sh.removedGames || []).includes(g.id))
+      .reduce((n, g) => n + eventsByGame[g.id].filter((e) => !done.has(e.id)).length, 0);
+  };
+  setStatus(tournamentId, { state: 'uploading', pending: countPending(share) });
   try {
     const c = hostCloud();
     const uid = await c.uid();
-    const game = await dbGet('games', gameId);
-    const data = game ? await loadTournament(game.tournamentId) : null;
 
     // 1. Room meta (who may write, and when reads stop).
-    // Push the expiry later only in whole days, so the meta isn't rewritten on every sync.
-    if (data) {
-      const want = expiryFor(data.tournament);
-      if (want - share.expiresAt > DAY) share.expiresAt = want;
+    const want = roomExpiry(data.games, eventsByGame);
+    if (share.hostUid !== uid || !share.metaExpiresAt || Math.abs(want - share.metaExpiresAt) > DAY) {
+      await c.put(`games/${share.room}/meta`, { hostUid: uid, expiresAt: want });
+      share = await patchShare(tournamentId, { hostUid: uid, metaExpiresAt: want, expiresAt: want });
     }
-    if (share.hostUid !== uid || share.metaExpiresAt !== share.expiresAt) {
-      await c.put(`games/${share.room}/meta`, { hostUid: uid, expiresAt: share.expiresAt });
-      share = { ...share, hostUid: uid, metaExpiresAt: share.expiresAt };
-      await saveShare(share);
-    }
-    // 2. Context, when it changed.
-    if (data) {
-      const ctx = buildContext(data, await tournamentOwed(data), gameId);
-      const json = JSON.stringify(ctx);
-      if (json !== share.ctxJson) {
-        await c.put(`games/${share.room}/ctx`, await encryptJson(share.key, ctx));
-        share = { ...share, ctxJson: json };
-        await saveShare(share);
+
+    // 2. Games finished more than 7 days ago: delete their cloud copy.
+    for (const g of data.games) {
+      if ((share.removedGames || []).includes(g.id)) continue;
+      const exp = gameExpiry(g, eventsByGame[g.id]);
+      if (exp && exp <= Date.now()) {
+        await c.del(`games/${share.room}/events/${g.id}`);
+        await c.del(`games/${share.room}/notes/${g.id}`);
+        share = await patchShare(tournamentId, (cur) => ({ removedGames: [...new Set([...(cur.removedGames || []), g.id])] }));
       }
     }
-    // 3. Events not yet uploaded, oldest first.
+
+    // 3. Context, when it changed.
+    const ctx = buildContext(data, await tournamentOwed(data), { skip: share.removedGames || [] });
+    const json = JSON.stringify(ctx);
+    if (json !== share.ctxJson) {
+      await c.put(`games/${share.room}/ctx`, await encryptJson(share.key, ctx));
+      share = await patchShare(tournamentId, { ctxJson: json });
+    }
+
+    // 4. Events not yet uploaded, oldest first, under their game.
+    const done = new Set(share.uploaded);
+    const pending = data.games.filter((g) => !(share.removedGames || []).includes(g.id))
+      .flatMap((g) => eventsByGame[g.id].filter((e) => !done.has(e.id)))
+      .sort((a, b) => a.wallTime - b.wallTime);
     for (let i = 0; i < pending.length; i += CHUNK) {
       const batch = pending.slice(i, i + CHUNK);
       const body = {};
-      for (const e of batch) body[e.id] = await encryptJson(share.key, e);
+      for (const e of batch) body[`${e.gameId}/${e.id}`] = await encryptJson(share.key, e);
       await c.patch(`games/${share.room}/events`, body);
-      share = { ...(await getShare(gameId)), hostUid: share.hostUid, metaExpiresAt: share.metaExpiresAt, ctxJson: share.ctxJson };
-      share.uploaded = [...new Set([...share.uploaded, ...batch.map((e) => e.id)])];
-      await saveShare(share);
-      setStatus(gameId, { state: 'uploading', pending: pending.length - i - batch.length });
+      share = await patchShare(tournamentId, (cur) => ({ uploaded: [...new Set([...cur.uploaded, ...batch.map((e) => e.id)])] }));
+      setStatus(tournamentId, { state: 'uploading', pending: pending.length - i - batch.length });
     }
-    backoff.delete(gameId);
-    setStatus(gameId, { state: 'ok', pending: 0, at: Date.now() });
+    backoff.delete(tournamentId);
+    setStatus(tournamentId, { state: 'ok', pending: 0, at: Date.now() });
     followNotes(share);
   } catch (err) {
-    const left = (await getGameEvents(gameId)).length - ((await getShare(gameId))?.uploaded.length || 0);
+    const left = countPending((await getShare(tournamentId)) || share);
     if (err instanceof CloudError && err.denied && !err.offline) {
-      // Another phone owns this room (e.g. data restored from a backup onto a new phone).
-      await saveShare({ ...(await getShare(gameId)), broken: true });
-      setStatus(gameId, { state: 'error', pending: left, error: 'This phone can’t update the shared copy. Stop sharing and share again.' });
+      await patchShare(tournamentId, { broken: true });
+      setStatus(tournamentId, { state: 'error', pending: left, error: 'This phone can’t update the shared copy. Stop sharing and share again.' });
       return;
     }
-    setStatus(gameId, { state: err.offline ? 'offline' : 'error', pending: left, error: err.message });
-    const wait = Math.min((backoff.get(gameId) || 2000) * 2, 30000);
-    backoff.set(gameId, wait);
-    scheduleSync(gameId, wait);
+    setStatus(tournamentId, { state: err.offline ? 'offline' : 'error', pending: left, error: err.message });
+    const wait = Math.min((backoff.get(tournamentId) || 2000) * 2, 30000);
+    backoff.set(tournamentId, wait);
+    scheduleSync(tournamentId, wait);
   }
 }
 
-/** Retry every shared game (signal came back, app reopened). */
+/** Retry every shared season/tournament (signal came back, app reopened). */
 export async function syncAll() {
   if (!syncConfigured()) return;
-  for (const share of await listShares()) if (share.expiresAt > Date.now() && !share.broken) scheduleSync(share.gameId, 0);
+  for (const share of await listShares()) if (share.expiresAt > Date.now() && !share.broken) scheduleSync(share.tournamentId, 0);
 }
 
-/** Wire the outbox to new events and to the phone coming back online. */
+/** Wire the outbox to new events, setup changes and the phone coming back online. */
 export function startOutbox() {
   if (!syncConfigured()) return;
   window.addEventListener('lax:event', async (e) => {
     const gameId = e.detail && e.detail.gameId;
-    if (gameId && (await getShare(gameId))) scheduleSync(gameId);
+    if (!gameId) return;
+    const game = await dbGet('games', gameId);
+    if (game && (await getShare(game.tournamentId))) scheduleSync(game.tournamentId);
   });
   let setupTimer = null;
   window.addEventListener('lax:setup', (e) => {
@@ -297,33 +376,43 @@ export function startOutbox() {
 
 // ---------------------------------------------------------------- notes from viewer phones
 
-// Viewers may add game notes (encrypted, write-once) under /games/{room}/notes.
-// The host follows them, adds them to its own event log, and the outbox then
-// sends them to every viewer with the rest of the game.
-const noteStreams = new Map(); // gameId -> stream
+// Viewers may add game notes (encrypted, write-once) under /notes/{gameId}.
+// The host adds them to its own event log; the outbox then sends them to
+// every viewer with the rest of the game.
+const noteStreams = new Map(); // tournamentId -> stream
 
 export function followNotes(share) {
-  if (!share || noteStreams.has(share.gameId) || share.expiresAt <= Date.now()) return;
+  if (!share || noteStreams.has(share.tournamentId) || share.expiresAt <= Date.now()) return;
   let chain = Promise.resolve();
   const stream = hostCloud().stream(`games/${share.room}/notes`, {
     onData: (path, data) => {
-      const entries = path === '/' ? Object.entries(data || {}) : [[path.split('/').filter(Boolean)[0], data]];
+      // Flatten to [gameId, text] whatever level the message is at.
+      const parts = path.split('/').filter(Boolean);
+      const found = [];
+      if (parts.length === 0) for (const [gid, byId] of Object.entries(data || {})) for (const t of Object.values(byId || {})) found.push([gid, t]);
+      else if (parts.length === 1) for (const t of Object.values(data || {})) found.push([parts[0], t]);
+      else found.push([parts[0], data]);
       chain = chain.then(async () => {
-        const list = [];
-        for (const [, text] of entries) {
-          if (typeof text !== 'string') continue;
-          try { list.push(await decryptJson(share.key, text)); } catch { /* not from this game */ }
+        const current = await loadTournament(share.tournamentId);
+        const ids = new Set((current?.games || []).map((g) => g.id));
+        const byGame = new Map();
+        for (const [gid, text] of found) {
+          if (!ids.has(gid) || typeof text !== 'string') continue;
+          try {
+            const ev = await decryptJson(share.key, text);
+            if (ev.gameId !== gid) continue;
+            byGame.set(gid, [...(byGame.get(gid) || []), ev]);
+          } catch { /* not from this season or tournament */ }
         }
-        if (list.length) await importNotes(share.gameId, list);
+        for (const [gid, list] of byGame) await importNotes(gid, list);
       }).catch((err) => console.warn('note import failed', err));
     },
-    onState: (s) => { if (s === 'denied') stopNotes(share.gameId); },
+    onState: (s) => { if (s === 'denied') stopNotes(share.tournamentId); },
   });
-  noteStreams.set(share.gameId, stream);
+  noteStreams.set(share.tournamentId, stream);
 }
 
-function stopNotes(gameId) {
-  const s = noteStreams.get(gameId);
-  if (s) { s.stop(); noteStreams.delete(gameId); }
+function stopNotes(tournamentId) {
+  const s = noteStreams.get(tournamentId);
+  if (s) { s.stop(); noteStreams.delete(tournamentId); }
 }
-

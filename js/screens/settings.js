@@ -9,6 +9,7 @@ import { getDeviceId } from '../events.js';
 import { shareBackup, readBackupFile, restoreBackup } from '../backup.js';
 import { uuid } from '../ids.js';
 import { refresh, APP_VERSION, appState } from '../app.js';
+import { coachRoles, toggleRole } from '../roles.js';
 import { syncConfigured, listShares, deleteShare, syncStatus } from '../share.js';
 
 let editingFormat = 'sixes'; // which format preset is open (kept across re-renders)
@@ -144,7 +145,7 @@ function coachSection(team, save) {
       return [
         field('Name', name),
         field('Default roles', roleChips(draft),
-          'A coach can hold several roles, e.g. Subs + Clock. Pre-fills the roles when this coach joins a multi-phone game (Stage 2). On one phone, that phone holds every role.'),
+          'A coach can hold several roles, e.g. Subs + Clock. These are the defaults; each game’s setup can change them for that game. On one phone, that phone holds every role.'),
         h('div.row.between',
           isNew ? h('span') : h('button.btn.danger', { type: 'button', onclick: () => close('delete') }, 'Delete'),
           h('div.row',
@@ -181,11 +182,7 @@ function coachSection(team, save) {
   ];
 }
 
-/** Roles for a coach; older records stored a single defaultRole. */
-export function coachRoles(c) {
-  if (Array.isArray(c.defaultRoles)) return ROLES.filter((r) => c.defaultRoles.includes(r));
-  return c.defaultRole ? [c.defaultRole] : [];
-}
+export { coachRoles } from '../roles.js';
 
 /** Multi-select role buttons. Viewer is read-only, so it can't be combined with the others. */
 function roleChips(draft) {
@@ -196,10 +193,7 @@ function roleChips(draft) {
       return h('button.role-chip', {
         type: 'button', class: on ? 'on' : '', 'aria-pressed': String(on),
         onclick: () => {
-          let roles = on ? draft.defaultRoles.filter((x) => x !== r) : [...draft.defaultRoles, r];
-          if (!on && r === 'Viewer') roles = ['Viewer'];
-          else if (!on) roles = roles.filter((x) => x !== 'Viewer');
-          draft.defaultRoles = ROLES.filter((x) => roles.includes(x));
+          draft.defaultRoles = toggleRole(draft.defaultRoles, r);
           draw();
         },
       }, on ? `✓ ${r}` : r);
@@ -404,24 +398,24 @@ async function multiPhoneSection() {
   const shares = configured ? await listShares() : [];
   const auth = await getMeta('cloudAuth', null);
   const live = shares.filter((s) => s.expiresAt > Date.now());
-  const waiting = live.reduce((n, s) => n + (syncStatus(s.gameId)?.pending || 0), 0);
+  const waiting = live.reduce((n, s) => n + (syncStatus(s.tournamentId)?.pending || 0), 0);
   return h('div',
     h('h3.section-title', 'Multi-phone'),
     h('div.card.stack',
       configured
-        ? h('p.small', 'Viewer phones can follow a game live: open the game and tap Share. Game events are encrypted on this phone before upload; players’ names travel only in the QR code. Cloud copies are deleted 7 days after each tournament.')
+        ? h('p.small', 'Coaches’ phones can follow a season or tournament live: open it and tap Share. Game events are encrypted on this phone before upload; players’ names travel only in the QR code. Each game’s cloud copy is deleted 7 days after the game.')
         : h('p.small', 'Not set up. Multi-phone sync needs the Firebase settings added to the app (a one-time setup). Everything else works on this phone alone.'),
       configured ? h('div.small.muted', [
-        `Shared games: ${live.length}`,
+        `Shared seasons and tournaments: ${live.length}`,
         waiting ? `${waiting} update${waiting === 1 ? '' : 's'} waiting to upload` : null,
         auth ? `This phone’s anonymous id: ${auth.uid.slice(0, 8)}…` : 'Not signed in yet (happens on first share).',
       ].filter(Boolean).join(' · ')) : null,
       shares.length ? h('button.btn.danger.block', {
         type: 'button',
         onclick: async () => {
-          if (!(await confirmSheet('Delete all cloud copies?', `Removes ${shares.length} shared game${shares.length === 1 ? '' : 's'} from the cloud. Viewer phones keep what they have; this phone keeps everything.`, { ok: 'Delete all', danger: true }))) return;
+          if (!(await confirmSheet('Delete all cloud copies?', `Removes ${shares.length} shared season${shares.length === 1 ? '' : 's'} or tournament${shares.length === 1 ? '' : 's'} from the cloud. Viewer phones keep what they have; this phone keeps everything.`, { ok: 'Delete all', danger: true }))) return;
           let failed = 0;
-          for (const s of shares) { try { await deleteShare(s.gameId); } catch { failed++; } }
+          for (const s of shares) { try { await deleteShare(s.tournamentId); } catch { failed++; } }
           toast(failed ? `${failed} couldn’t be deleted (no signal?). Try again later.` : 'All cloud copies deleted.');
           refresh();
         },

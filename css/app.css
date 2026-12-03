@@ -610,3 +610,7 @@ td.amber { color: var(--warn); font-weight: 700; }
 .note-tap { all: unset; display: flex; flex: 1; min-width: 0; cursor: pointer; }
 .note-tap:focus-visible { outline: 3px solid var(--focus); border-radius: 8px; }
 .note-del { flex: none; min-height: 40px; padding: 6px 12px; color: var(--bad); border-color: var(--bad); }
+.tile-btn { flex: none; min-height: 44px; padding: 6px 12px; white-space: nowrap; }
+.game-row.is-live { border-left: 4px solid var(--ok); }
+.coach-row { flex-wrap: wrap; align-items: center; }
+.coach-row .role-chips { width: 100%; }

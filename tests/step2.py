@@ -60,10 +60,18 @@ with sync_playwright() as p:
         page.fill('.sheet input >> nth=0', opp)
         page.click('.sheet button.btn.primary'); page.wait_for_timeout(300)
     check(page.locator('.game-row').count() == 4, '4 games added')
-    # reorder: move game 2 up
-    page.click('.game-row >> nth=1 >> [aria-label="Move up"]'); page.wait_for_timeout(300)
-    check(page.locator('.game-row .pname').first.inner_text().endswith('Smithtown'), 'reorder works')
-    page.click('.game-row >> nth=0 >> [aria-label="Move down"]'); page.wait_for_timeout(300)
+    # Games are listed by date: giving the last game the earliest date moves it first
+    check(page.locator('[aria-label="Move up"]').count() == 0, 'no reorder controls')
+    page.click('.game-row >> nth=3 >> [aria-label^="Edit"]'); page.wait_for_timeout(150)
+    page.fill('.sheet input[type=datetime-local]', '2027-06-12T08:00')
+    page.click('.sheet button.btn.primary'); page.wait_for_timeout(300)
+    check(page.locator('.game-row .pname').first.inner_text().endswith('Kings Park'), 'dated game sorts first')
+    check(page.locator('.game-row >> nth=0 >> a.tile-btn').inner_text() == 'Start game', 'tile has Start game')
+    check('17:00' not in page.inner_text('.game-row >> nth=0'), 'tile omits period length')
+    page.click('.game-row >> nth=0 >> [aria-label^="Edit"]'); page.wait_for_timeout(150)
+    page.fill('.sheet input[type=datetime-local]', '')
+    page.click('.sheet button.btn.primary'); page.wait_for_timeout(300)
+    check(page.locator('.game-row .pname').last.inner_text().endswith('Kings Park'), 'undated games keep the order added')
 
     tid = page.url.split('#/t/')[1].split('/')[0]
 

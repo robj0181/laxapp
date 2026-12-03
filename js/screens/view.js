@@ -1,28 +1,30 @@
-// Viewer screens (read-only): join a shared game from its QR link, the list
-// of games shared with this phone, the live dashboard and the reports.
+// Coach phones following a shared season or tournament (Stage 2: read-only,
+// plus notes). One QR scan covers every game of the season/tournament.
 //   #/join/{room}/{key}/{payload}   from the QR code
-//   #/view                          games shared with this phone
-//   #/view/g/{room}                 live dashboard
+//   #/view                          seasons/tournaments shared with this phone
+//   #/view/s/{room}                 its games (by date): Enter game / Report
+//   #/view/g/{room}/{gameId}        live dashboard for one game
 //   #/view/r/{gameId}/{tab}         game report
-//   #/view/t/{tournamentId}/{tab}   tournament report
+//   #/view/t/{tournamentId}/{tab}   season/tournament report
+// A coach can enter a game only if the host gave them a role for that game.
 import { h, clear, setHeader, toast, confirmSheet } from '../ui.js';
 import { applyTheme } from '../theme.js';
-import { mmss } from '../format.js';
+import { mmss, gameTime } from '../format.js';
 import { unpackJson } from '../crypto.js';
 import { cloudConfig } from '../cloud-config.js';
 import { clockAt, computeGame, computeStats, designatedGoalies, shiftColor, nextUp } from '../engine.js';
 import { makeRosterLookup, slotsFor, slotGroup } from '../lineup.js';
 import { displayName, periodShort } from '../data.js';
 import {
-  joinRoom, getRoom, getRooms, updateRoom, forgetRoom, follow, tournamentData, roomTeam, VIEW_SOURCE,
-  addViewerNote, roomResolvedEvents,
+  joinRoom, getRoom, getRooms, updateRoom, forgetRoom, follow, tournamentData, roomTeam, roomCoaches, myRoles,
+  VIEW_SOURCE, addViewerNote, gameResolvedEvents,
 } from '../viewer.js';
 import { notesSheet, notesList, notesOf, nowInGame } from './notes.js';
 import { tournamentView, gameView } from './reports.js';
 import { jersey, gameLabel } from './common.js';
 import { go } from '../app.js';
 
-let live = null; // dashboard state while it is open
+let live = null; // the open season page or dashboard
 
 export function cleanup() {
   if (!live) return;
@@ -36,11 +38,20 @@ function themeFor(rec, team) {
   if (rec) applyTheme(roomTeam(rec, team));
 }
 
+const kindWord = (rec) => (rec?.ctx?.kind === 'season' ? 'season' : 'tournament');
+const titleOf = (rec) => rec?.payload?.tournament || (rec?.ctx ? (kindWord(rec) === 'season' ? 'Season' : 'Tournament') : 'Shared');
+
+/** Can this phone open a game? Needs a role for it (any role). With no coach list, everyone views. */
+function canEnter(rec, game) {
+  if (!roomCoaches(rec).length) return true;
+  return myRoles(rec, game).length > 0;
+}
+
 // ---------------------------------------------------------------- join
 
 export async function renderJoin({ params, team }) {
   cleanup();
-  setHeader({ title: 'Join game', back: '#/view' });
+  setHeader({ title: 'Join', back: '#/view' });
   const [room, key, packed] = params;
   if (!room || !key || !packed) return h('div.card.empty', 'This link is incomplete. Scan the QR code on the host’s phone again.');
   let payload;
@@ -49,29 +60,30 @@ export async function renderJoin({ params, team }) {
   } catch (err) {
     return h('div.errbox', `This link couldn’t be read: ${err.message || err}`);
   }
+  if (payload.v !== 2) return h('div.errbox', 'This QR code is from an older version of the app. Ask the host to update the app and show the code again.');
   const rec = await joinRoom({ room, key, payload });
   // Take the key out of the address bar now that it is stored on this phone.
-  history.replaceState(null, '', `${location.pathname}#/view/g/${room}`);
+  history.replaceState(null, '', `${location.pathname}#/view/s/${room}`);
   themeFor(rec, team);
   if (!cloudConfig()) return h('div.errbox', 'This copy of the app isn’t set up for multi-phone games.');
   return coachPicker(rec);
 }
 
 function coachPicker(rec) {
-  const coaches = rec.payload?.coaches || [];
-  const pick = async (name) => {
-    await updateRoom(rec.room, (cur) => ({ ...cur, coach: name }));
-    go(`#/view/g/${rec.room}`);
+  const coaches = roomCoaches(rec);
+  const pick = async (coach) => {
+    await updateRoom(rec.room, (cur) => ({ ...cur, coach }));
+    go(`#/view/s/${rec.room}`);
   };
-  if (!coaches.length) { setTimeout(() => pick(null), 0); return h('div.card.empty', 'Opening the game…'); }
-  setHeader({ title: 'Who’s watching?', back: '#/view' });
+  if (!coaches.length) { setTimeout(() => pick(null), 0); return h('div.card.empty', 'Opening…'); }
+  setHeader({ title: 'Who are you?', back: '#/view' });
   return h('div',
     h('div.card.stack',
-      h('h3', [rec.payload.team, rec.payload.tournament].filter(Boolean).join(' · ') || 'Shared game'),
-      h('p.small.muted', 'Pick your name. You are joining as a Viewer: you see the game live, but can’t change anything.')),
-    h('div.list', coaches.map((name) => h('button.list-item', { type: 'button', onclick: () => pick(name) },
-      h('div.grow', h('div.pname', name)), h('span.small.muted', 'Viewer')))),
-    h('button.btn.block', { type: 'button', style: { marginTop: '12px' }, onclick: () => pick(null) }, 'Not on the list'),
+      h('h3', [rec.payload.team, rec.payload.tournament].filter(Boolean).join(' · ') || 'Shared season'),
+      h('p.small.muted', 'Pick your name. What you can do in each game comes from the roles the host coach gives you for that game.')),
+    h('div.list', coaches.map((c) => h('button.list-item', { type: 'button', onclick: () => pick(c) },
+      h('div.grow', h('div.pname', c.name)), h('span.small.muted', 'This is me →')))),
+    h('p.small.muted', 'Not on the list? Ask the host coach to add you in Settings → Coaches and show the QR code again.'),
   );
 }
 
@@ -81,36 +93,82 @@ async function listView() {
   setHeader({ title: 'Shared with me', back: '#/' });
   const rooms = (await getRooms()).sort((a, b) => (b.joinedAt || 0) - (a.joinedAt || 0));
   if (!rooms.length) {
-    return h('div.card.empty', 'No shared games yet. To watch a game, scan the QR code on the host coach’s phone with the iPhone Camera.');
+    return h('div.card.empty', 'Nothing shared yet. To follow a season or tournament, scan the QR code on the host coach’s phone with the iPhone Camera.');
   }
-  const tournaments = new Map();
-  for (const r of rooms) if (r.tournamentId && !tournaments.has(r.tournamentId)) tournaments.set(r.tournamentId, r);
   return h('div',
-    h('div.list', rooms.map((r) => h('a.list-item', { href: `#/view/g/${r.room}` },
+    h('div.list', rooms.map((r) => h('a.list-item', { href: `#/view/s/${r.room}` },
       h('div.grow',
-        h('div.pname', r.ctx ? gameLabel({ opponent: r.payload?.opponent }, r.ctx.game.index) : 'Waiting for the host…'),
-        h('div.psub', [r.payload?.team, r.payload?.tournament, r.gone ? 'no longer shared' : null].filter(Boolean).join(' · '))),
+        h('div.pname', titleOf(r)),
+        h('div.psub', [r.payload?.team, r.ctx ? (kindWord(r) === 'season' ? 'Season' : 'Tournament') : 'Waiting for the host…', r.coach ? `You: ${r.coach.name}` : null, r.gone ? 'no longer shared' : null].filter(Boolean).join(' · '))),
       h('span.small.muted', 'Open →')))),
-    tournaments.size ? h('h3.section-title', 'Season and tournament reports') : null,
-    tournaments.size ? h('div.list', [...tournaments.values()].map((r) => h('a.list-item', { href: `#/view/t/${r.tournamentId}` },
-      h('div.grow', h('div.pname', r.payload?.tournament || 'Tournament'), h('div.psub', 'Games shared with this phone only')),
-      h('span.small.muted', 'Open →')))) : null,
-    h('p.small.muted', 'Shared games stay on this phone until you remove them. The host’s cloud copy is deleted 7 days after the tournament.'),
+    h('p.small.muted', 'Everything received stays on this phone until you remove it. The host’s cloud copy of each game is deleted 7 days after the game.'),
+  );
+}
+
+// ---------------------------------------------------------------- season / tournament page
+
+async function seasonPage(room, team) {
+  const rec = await getRoom(room);
+  if (!rec) { setHeader({ title: 'Shared', back: '#/view' }); return h('div.card.empty', 'This isn’t on this phone. Scan the host’s QR code to join.'); }
+  if (!rec.coach && roomCoaches(rec).length) return coachPicker(rec);
+  themeFor(rec, team);
+  const root = h('div.viewer');
+  live = { room, root, team, conn: 'connecting', kind: 'season', key: '' };
+  setHeader({ title: titleOf(rec), back: '#/view', actions: [h('button.icon-btn', { type: 'button', 'aria-label': 'More', onclick: () => menu(room) }, '⋯')] });
+  const me = live;
+  const draw = async () => {
+    if (live !== me) return;
+    const cur = await getRoom(room);
+    const t = cur?.tournamentId ? await tournamentData(cur.tournamentId) : null;
+    if (live !== me) return;
+    me.rec = cur;
+    me.updaters = [];
+    clear(root).append(seasonBody(cur, t));
+    for (const u of me.updaters) u();
+  };
+  await draw();
+  me.sub = follow(room, { onChange: draw, onState: (s) => { if (live === me) { me.conn = s; for (const u of me.updaters || []) u(); } } });
+  me.timer = setInterval(() => { for (const u of me.updaters || []) u(); }, 1000);
+  me.onVisible = () => { if (document.visibilityState === 'visible' && live === me) me.sub.kick(); };
+  document.addEventListener('visibilitychange', me.onVisible);
+  return root;
+}
+
+function seasonBody(rec, t) {
+  if (!t) return h('div', statusLine(live), h('div.card.empty', live.conn === 'denied' ? 'This is no longer shared.' : 'Waiting for the host’s phone… Games appear here as soon as it uploads.'));
+  const { games } = t.data;
+  const tile = (g, i) => {
+    const allowed = canEnter(rec, g);
+    const roles = myRoles(rec, g);
+    const started = g.status !== 'planned' && (t.eventsByGame[g.id] || []).length > 0;
+    const sc = started ? computeStats(t.eventsByGame[g.id]).score : null;
+    const button = !started ? null
+      : !allowed ? h('span.small.muted', 'No access')
+        : g.status === 'final' ? h('a.btn.tile-btn', { href: VIEW_SOURCE.gameHref(g.id) }, 'Report')
+          : h('a.btn.primary.tile-btn', { href: `#/view/g/${rec.room}/${g.id}` }, 'Enter game');
+    return h('div.list-item.game-row', { class: g.status === 'live' ? 'is-live' : '' },
+      h('div.grow',
+        h('div.pname', gameLabel(g, i)),
+        h('div.psub', [gameTime(g.startTime) || 'No date yet', g.status === 'live' ? 'In progress' : g.status === 'final' ? 'Final' : null,
+          sc ? `${sc.us}–${sc.them}` : null, roles.length ? `You: ${roles.join(' + ')}` : (roomCoaches(rec).length ? 'No role' : null)].filter(Boolean).join(' · '))),
+      button);
+  };
+  return h('div',
+    statusLine(live),
+    games.length ? h('div.list', games.map(tile)) : h('div.card.empty', 'No games yet.'),
+    h('a.btn.block', { href: VIEW_SOURCE.tournamentHref(t.data.tournament.id), style: { marginTop: '12px' } }, `${t.data.tournament.kind === 'season' ? 'Season' : 'Tournament'} report`),
+    h('p.small.muted', 'Games are listed by date. Enter game opens the live view for games that have started and that you have a role in.'),
   );
 }
 
 // ---------------------------------------------------------------- dashboard
 
-async function dashboard(room, team) {
+async function dashboard(room, gameId, team) {
   const rec = await getRoom(room);
-  if (!rec) {
-    setHeader({ title: 'Game', back: '#/view' });
-    return h('div.card.empty', 'This game isn’t on this phone. Scan the host’s QR code to join.');
-  }
+  if (!rec) { setHeader({ title: 'Game', back: '#/view' }); return h('div.card.empty', 'This isn’t on this phone. Scan the host’s QR code to join.'); }
   themeFor(rec, team);
   const root = h('div.viewer');
-  live = { room, root, team, conn: 'connecting', data: null, key: '' };
-  header(rec);
+  live = { room, gameId, root, team, conn: 'connecting', data: null, key: '', title: '' };
   await reload();
   const me = live;
   me.sub = follow(room, {
@@ -123,28 +181,25 @@ async function dashboard(room, team) {
   return root;
 }
 
-function header(rec) {
-  const title = rec.ctx ? gameLabel({ opponent: rec.payload?.opponent }, rec.ctx.game.index) : 'Shared game';
-  if (live) live.title = title;
-  setHeader({ title, back: '#/view', actions: [h('button.icon-btn', { type: 'button', 'aria-label': 'More', onclick: () => menu(rec.room) }, '⋯')] });
-}
-
 async function reload() {
   const me = live;
   if (!me) return;
   const rec = await getRoom(me.room);
-  const t = rec?.ctx ? await tournamentData(rec.ctx.tournamentId) : null;
+  const t = rec?.tournamentId ? await tournamentData(rec.tournamentId) : null;
   if (live !== me) return;
-  if (rec && me.title === 'Shared game' && rec.ctx) header(rec);
   me.rec = rec;
   me.data = t;
-  if (t) {
-    const gid = rec.ctx.game.id;
-    me.game = t.data.games.find((g) => g.id === gid);
-    me.events = t.eventsByGame[gid] || [];
+  me.game = t ? t.data.games.find((g) => g.id === me.gameId) : null;
+  if (me.game) {
+    me.events = t.eventsByGame[me.gameId] || [];
     me.lookup = makeRosterLookup(t.data);
-    me.goalies = designatedGoalies(gid, t.data.lineups, me.events);
+    me.goalies = designatedGoalies(me.gameId, t.data.lineups, me.events);
     me.byId = new Map(t.data.players.map((p) => [p.id, p]));
+  }
+  const title = me.game ? gameLabel(me.game, me.game.viewIndex) : 'Game';
+  if (title !== me.title) {
+    me.title = title;
+    setHeader({ title, back: `#/view/s/${me.room}` });
   }
   me.key = '';
   tick();
@@ -164,10 +219,14 @@ function compute(now = Date.now()) {
 
 function tick() {
   const me = live;
-  if (!me) return;
-  if (!me.data || !me.game) {
+  if (!me || !me.root) return;
+  if (!me.game) {
     const k = `wait|${me.conn}`;
-    if (k !== me.key) { me.key = k; clear(me.root).append(waiting(me)); }
+    if (k !== me.key) { me.key = k; me.updaters = []; clear(me.root).append(waiting(me)); }
+    return;
+  }
+  if (!canEnter(me.rec, me.game)) {
+    if (me.key !== 'noaccess') { me.key = 'noaccess'; me.updaters = []; clear(me.root).append(h('div.card.empty', 'The host coach hasn’t given you a role for this game.')); }
     return;
   }
   const s = compute();
@@ -184,7 +243,7 @@ function waiting(me) {
   return h('div',
     statusLine(me),
     h('div.card.empty', me.conn === 'denied'
-      ? 'This game is no longer shared (it expired or the host removed the cloud copy).'
+      ? 'This is no longer shared (it expired or the host stopped sharing).'
       : 'Waiting for the host’s phone… The game appears here as soon as it uploads.'));
 }
 
@@ -192,7 +251,8 @@ function structureKey(s) {
   const me = live;
   const flags = [...s.players.values()].map((p) => `${p.id}:${p.flag || ''}:${p.availableNow ? 1 : 0}`).join(',');
   const due = Object.entries(s.onField).map(([slot, id]) => `${slot}=${id}:${shiftColor(s.players.get(id)?.shiftLen || 0, me.data.data.team.defaults.rotation)}`).join(',');
-  return [s.clock.phase, s.clock.period, s.clock.running, due, flags, me.events.length, me.conn === 'denied'].join('|');
+  const pend = (me.rec?.pendingNotes || []).length;
+  return [s.clock.phase, s.clock.period, s.clock.running, due, flags, me.events.length, pend, me.conn === 'denied'].join('|');
 }
 
 const periodLabel = (p) => periodShort(live.data.data.tournament, p);
@@ -203,16 +263,25 @@ function statusLine(me) {
     const last = me.rec?.lastAt || me.rec?.lastSeenAt;
     const ago = last ? Math.max(0, Math.round((Date.now() - last) / 1000)) : null;
     const when = ago == null ? '' : ago < 60 ? `${ago}s ago` : ago < 3600 ? `${Math.round(ago / 60)} min ago` : new Date(last).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-    const coach = me.rec?.coach ? `${me.rec.coach} · ` : '';
+    const roles = me.game ? myRoles(me.rec, me.game) : [];
+    const who = [me.rec?.coach?.name, me.game ? (roles.length ? roles.join(' + ') : 'Viewer') : null].filter(Boolean).join(' · ');
+    const prefix = who ? `${who} · ` : '';
     el.className = `view-status small ${me.conn}`;
-    el.textContent = me.conn === 'live' ? `${coach}Viewer · ● Live${when ? ` · last update ${when}` : ''}`
-      : me.conn === 'denied' ? `${coach}Viewer · No longer shared`
-        : me.conn === 'connecting' ? `${coach}Viewer · Connecting…`
-          : `${coach}Viewer · ⚠ No signal — showing what arrived${when ? ` ${when}` : ''}`;
+    el.textContent = me.conn === 'live' ? `${prefix}● Live${when ? ` · last update ${when}` : ''}`
+      : me.conn === 'denied' ? `${prefix}No longer shared`
+        : me.conn === 'connecting' ? `${prefix}Connecting…`
+          : `${prefix}⚠ No signal — showing what arrived${when ? ` ${when}` : ''}`;
   };
   update();
   (me.updaters || (me.updaters = [])).push(update);
   return el;
+}
+
+function roleNote() {
+  const roles = myRoles(live.rec, live.game);
+  const active = roles.filter((r) => r !== 'Viewer');
+  if (!active.length) return null;
+  return h('p.small.muted.center', `Your role this game: ${roles.join(' + ')}. Recording from this phone comes in a later update; for now the host phone records everything.`);
 }
 
 function build(s) {
@@ -224,6 +293,7 @@ function build(s) {
   const ph = s.clock.phase;
   const clockEl = h('div.big-clock.view-clock');
   me.updaters.push((st) => {
+    if (!st) return;
     clockEl.textContent = ph === 'pre' ? mmss(me.game.periodLengthSec) : mmss(Math.ceil(st.clock.remaining));
     clockEl.classList.toggle('stopped', st.clock.phase === 'live' && !st.clock.running);
   });
@@ -233,10 +303,10 @@ function build(s) {
     h('div.cb-right'));
   const links = h('div.view-links',
     h('a.btn', { href: VIEW_SOURCE.gameHref(me.game.id) }, 'Game report'),
-    h('a.btn', { href: VIEW_SOURCE.tournamentHref(tour.id) }, tour.kind === 'season' ? 'Season' : 'Tournament'));
+    h('a.btn', { href: `#/view/s/${me.room}` }, tour.kind === 'season' ? 'Season' : 'Tournament'));
 
   if (ph === 'pre') {
-    return h('div', header, statusLine(me), h('div.card.empty', 'The game hasn’t started yet.'), notesCard(), links);
+    return h('div', header, statusLine(me), roleNote(), h('div.card.empty', 'The game hasn’t started yet.'), notesCard(), links);
   }
   if (ph === 'final') {
     return h('div', header, statusLine(me),
@@ -251,6 +321,7 @@ function build(s) {
   return h('div',
     header,
     statusLine(me),
+    roleNote(),
     breakNote,
     ph === 'live' ? h('div.field-area', rows.map((r) => h('div.field-row', r.map((slot) => tile(slot, s.onField[slot])))),
       h('div.field-row', tile('G', s.onField.G))) : null,
@@ -280,7 +351,7 @@ function tile(slot, id) {
     timer,
     h('span.ft-sub', total));
   me.updaters.push((s) => {
-    const pt = s.players.get(id);
+    const pt = s?.players.get(id);
     if (!pt) return;
     timer.textContent = mmss(pt.shiftLen);
     const col = slot === 'G' ? 'goalie' : shiftColor(pt.shiftLen, me.data.data.team.defaults.rotation);
@@ -300,7 +371,7 @@ function breakList(s) {
     h('h3', 'Needs a break'),
     due.map(([slot, id]) => {
       const len = h('span.mono');
-      live.updaters.push((st) => { len.textContent = mmss(st.players.get(id)?.shiftLen || 0); });
+      live.updaters.push((st) => { if (st) len.textContent = mmss(st.players.get(id)?.shiftLen || 0); });
       return h('div.view-flag.red', h('span', `${name(id)} (${slot})`), len);
     }));
 }
@@ -312,7 +383,7 @@ function behindList(s) {
     h('h3', 'Behind on time'),
     list.length ? list.map((p) => {
       const gap = h('span.mono');
-      live.updaters.push((st) => { const q = st.players.get(p.id); gap.textContent = q ? `−${mmss(Math.max(0, q.deficit))}` : ''; });
+      live.updaters.push((st) => { const q = st?.players.get(p.id); if (q) gap.textContent = `−${mmss(Math.max(0, q.deficit))}`; });
       return h(`div.view-flag.${p.flag}`, h('span', `${name(p.id)}${p.flag === 'red' ? ' · well behind' : ''}`), gap);
     }) : h('p.small.muted', 'Nobody is behind right now.'));
 }
@@ -329,7 +400,7 @@ function nextUpList(s) {
     h('span.small.muted', { style: { width: '100%' } }, 'Suggestions only. The host coach makes the subs.'));
 }
 
-/** The latest notes, and Add note (any coach, including viewers). */
+/** The latest notes, and Add note (any coach with a role in this game). */
 function notesCard() {
   const me = live;
   const pending = new Set((me.rec?.pendingNotes || []).map((n) => n.id));
@@ -344,28 +415,28 @@ function notesCard() {
 
 async function openViewerNotes() {
   const me = live;
-  if (!me?.rec) return;
-  const room = me.room;
+  if (!me?.rec || !me.game) return;
+  const { room, gameId } = me;
   const tour = me.data.data.tournament;
   await notesSheet({
     tournament: tour,
-    author: me.rec.coach || '',
+    author: me.rec.coach?.name || '',
     lockAuthor: true,
     load: async () => {
       const rec = await getRoom(room);
       const pending = new Set((rec?.pendingNotes || []).map((n) => n.id));
-      return notesOf(await roomResolvedEvents(room)).map((n) => (pending.has(n.id) ? { ...n, pending: true } : n));
+      return notesOf(await gameResolvedEvents(gameId)).map((n) => (pending.has(n.id) ? { ...n, pending: true } : n));
     },
     add: async (text) => {
-      const at = nowInGame(await roomResolvedEvents(room), me.game, tour.formatSettings.periods);
-      await addViewerNote(room, { text, author: me.rec.coach || '', ...at });
+      const at = nowInGame(await gameResolvedEvents(gameId), me.game, tour.formatSettings.periods);
+      await addViewerNote(room, gameId, { text, author: me.rec.coach?.name || '', ...at });
     },
   });
   if (live === me) reload();
 }
 
 async function menu(room) {
-  const ok = await confirmSheet('Remove this game?', 'It is deleted from this phone only. You can scan the QR code again to rejoin while the game is still shared.', { ok: 'Remove', danger: true });
+  const ok = await confirmSheet('Remove from this phone?', 'Deletes this season or tournament from this phone only. You can scan the QR code again to rejoin while it is still shared.', { ok: 'Remove', danger: true });
   if (!ok) return;
   cleanup();
   await forgetRoom(room);
@@ -377,18 +448,16 @@ async function menu(room) {
 
 export async function render({ params, team }) {
   cleanup();
-  const [kind, id, tab] = params;
-  let rec = null;
-  if (kind === 'g' && id) return dashboard(id, team);
+  const [kind, id, sub] = params;
+  if (kind === 's' && id) return seasonPage(id, team);
+  if (kind === 'g' && id && sub) return dashboard(id, sub, team);
   if (kind === 'r' && id) {
-    rec = (await getRooms()).find((r) => r.ctx && r.ctx.game.id === id);
-    themeFor(rec, team);
-    return gameView(id, tab, VIEW_SOURCE);
+    themeFor((await getRooms()).find((r) => r.games?.[id]), team);
+    return gameView(id, sub, VIEW_SOURCE);
   }
   if (kind === 't' && id) {
-    rec = (await getRooms()).find((r) => r.ctx && r.ctx.tournamentId === id);
-    themeFor(rec, team);
-    return tournamentView(id, tab, VIEW_SOURCE);
+    themeFor((await getRooms()).find((r) => r.tournamentId === id), team);
+    return tournamentView(id, sub, VIEW_SOURCE);
   }
   return listView();
 }

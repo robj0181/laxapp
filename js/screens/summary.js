@@ -15,7 +15,7 @@ import { refresh } from '../app.js';
 import { jersey, gameLabel, confirmAndResetGame } from './common.js';
 import { go } from '../app.js';
 import { getShare } from '../share.js';
-import { confirmDeleteCloud, openShareSheet } from './sharing.js';
+import { confirmDeleteGameCloud, openShareSheet } from './sharing.js';
 import { hostNotes, notesList, notesOf, deleteNote } from './notes.js';
 
 /** Everything the Summary (and later the reports) need for one game. */
@@ -49,7 +49,8 @@ export async function render({ params }) {
   const gi = games.findIndex((g) => g.id === game.id);
   setHeader({ title: `Summary · ${gameLabel(game, gi)}`, back: `#/t/${tournament.id}/games` });
   const lastBackupAt = await getMeta('lastBackupAt');
-  const share = await getShare(game.id);
+  const share = await getShare(game.tournamentId);
+  const inCloud = share && !(share.removedGames || []).includes(game.id);
   const needsBackup = lastWall && (!lastBackupAt || lastBackupAt < lastWall);
   const sc = stats.score;
   const draw = tournament.formatSettings.restartLabel === 'Draw';
@@ -158,11 +159,13 @@ export async function render({ params }) {
     }),
 
     share ? h('div.card.stack', { style: { marginTop: '12px' } },
-      h('strong', 'Shared with viewer phones'),
-      h('p.small.muted', `The encrypted cloud copy is deleted automatically on ${new Date(share.expiresAt).toLocaleDateString()}. Viewers keep what they already have; this phone keeps everything.`),
+      h('strong', `Shared with coaches’ phones (whole ${season ? 'season' : 'tournament'})`),
+      h('p.small.muted', inCloud
+        ? 'This game’s encrypted cloud copy is deleted automatically 7 days after the game. Coaches keep what they already have; this phone keeps everything.'
+        : 'This game’s cloud copy has been deleted. Coaches keep what they already have; this phone keeps everything.'),
       h('div.row',
-        h('button.btn.grow', { type: 'button', onclick: () => openShareSheet(game.id) }, 'Show QR code'),
-        h('button.btn.danger.grow', { type: 'button', onclick: async () => { if (await confirmDeleteCloud(game.id)) refresh(); } }, 'Delete cloud copy now'))) : null,
+        h('button.btn.grow', { type: 'button', onclick: () => openShareSheet(game.tournamentId) }, 'Show QR code'),
+        inCloud ? h('button.btn.danger.grow', { type: 'button', onclick: async () => { if (await confirmDeleteGameCloud(game.id)) refresh(); } }, 'Delete this game’s cloud copy') : null)) : null,
     h('div.danger-zone',
       h('button.btn.danger.block', {
         type: 'button',

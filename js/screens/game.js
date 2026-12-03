@@ -5,6 +5,8 @@ import { h, clear, setHeader, field, segmented, sheet, confirmSheet, toast } fro
 import { openShareSheet } from './sharing.js';
 import { hostNotes } from './notes.js';
 import { syncConfigured } from '../share.js';
+import { gameRoles, toggleRole } from '../roles.js';
+import { ROLES } from '../defaults.js';
 import {
   loadTournament, saveLineup, emptyLineup, setRosterEntry, displayName, fullName, periodShort, saveGame,
   getTemplates, saveTemplate, deleteRecord, gameHasEvents, deleteGame, setPeriodPosition,
@@ -49,7 +51,7 @@ export async function render({ params }) {
     back: `#/t/${tournament.id}/games`,
     actions: [
       h('button.btn.share-btn', { type: 'button', onclick: () => hostNotes(game.id, { team: data.team, tournament }) }, 'Notes'),
-      syncConfigured() ? h('button.btn.share-btn', { type: 'button', onclick: () => openShareSheet(game.id) }, 'Share') : null,
+      syncConfigured() ? h('button.btn.share-btn', { type: 'button', onclick: () => openShareSheet(game.tournamentId) }, 'Share') : null,
     ],
   });
 
@@ -261,9 +263,47 @@ export async function render({ params }) {
     })),
     h('p.small.muted', `Tap a position badge to change it for ${periodShort(tournament, period)} of this game only (a dot marks a change). Pick another ${tournament.format === 'sixes' && fs.periods === 2 ? 'half' : 'period'} above to change that one. The roster isn’t changed.`),
 
+    coachesCard(game, data.team),
+
     h('div.card.center', { style: { marginTop: '18px' } },
       h('a.btn.primary.big.block', { href: game.status === 'final' ? `#/summary/${game.id}` : `#/live/${game.id}` },
         game.status === 'live' ? 'Back to live game' : game.status === 'final' ? 'Game over: open the Summary' : 'Go to game screen'),
       h('p.small.muted', { style: { marginBottom: 0 } }, game.status === 'planned' ? 'The clock starts only when you tap Start at the horn.' : '')),
+  );
+}
+
+// ---------------------------------------------------------------- Coaches for this game
+// Each coach's roles for this game (defaults come from Settings). A coach with
+// no role can't open this game on their phone. Stage 2: shown to the coach;
+// Stats and Clock phones that record events arrive in Stage 3.
+function coachesCard(game, team) {
+  const coaches = team.coaches || [];
+  if (!coaches.length) {
+    return h('div', h('h3.section-title', 'Coaches for this game'),
+      h('p.small.muted', 'Add coaches in Settings to give them roles for each game.'));
+  }
+  const setRoles = async (coach, roles) => {
+    const fresh = await get('games', game.id);
+    await saveGame({ ...fresh, coachRoles: { ...(fresh.coachRoles || {}), [coach.id]: roles } });
+    refresh();
+  };
+  return h('div',
+    h('h3.section-title', 'Coaches for this game'),
+    h('div.list', coaches.map((c) => {
+      const roles = gameRoles(game, c);
+      const changed = Array.isArray(game.coachRoles?.[c.id]);
+      return h('div.list-item.coach-row',
+        h('div.grow',
+          h('div.pname', c.name),
+          h('div.psub', roles.length ? `${roles.join(' + ')}${changed ? ' (this game)' : ''}` : 'No access to this game')),
+        h('div.role-chips', { role: 'group', 'aria-label': `${c.name}’s roles for this game` }, ROLES.map((r) => {
+          const on = roles.includes(r);
+          return h('button.role-chip', {
+            type: 'button', class: on ? 'on' : '', 'aria-pressed': String(on),
+            onclick: () => setRoles(c, toggleRole(roles, r)),
+          }, on ? `✓ ${r}` : r);
+        })));
+    })),
+    h('p.small.muted', 'Roles start from each coach’s defaults in Settings. A coach needs a role to open this game on their phone. Viewer is read-only; Subs, Stats and Clock phones become active in a later update (this phone holds every role until then).'),
   );
 }

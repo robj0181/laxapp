@@ -35,7 +35,7 @@ export function editGameSheet(tournament, game) {
     const msg = h('div');
     return [
       field('Opponent', opp),
-      field('Start time', start),
+      field('Date and start time', start),
       h('div.grid2', field('Field', fld), field(`${tournament.format === 'sixes' && tournament.formatSettings.periods === 2 ? 'Half' : 'Period'} length`, len)),
       msg,
       h('div.row.between',

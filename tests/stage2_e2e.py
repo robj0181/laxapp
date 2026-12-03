@@ -87,11 +87,11 @@ with sync_playwright() as p:
     check(admin('/__admin/dump')['writes'] == 0, 'nothing goes to the cloud before sharing')
 
     # ---- share
-    host.click('button[aria-label="More"]'); host.click('text=Share game (QR) with viewer phones')
-    host.click('.sheet button:has-text("Share game")')
+    host.click('button[aria-label="More"]'); host.click('text=Share tournament (QR) with coaches’ phones')
+    host.click('.sheet button:has-text("Share tournament")')
     host.wait_for_selector('.qr-box svg')
     check(wait_for(lambda: 'up to date' in host.inner_text('.share-status')), f"host shows uploaded: {host.inner_text('.share-status')!r}")
-    link = host.evaluate(f"async () => (await import('./js/share.js')).shareLink('{gid}')")
+    link = host.evaluate(f"async () => (await import('./js/share.js')).shareLink('{tid}')")
     check(link.startswith(URL + '#/join/'), 'join link points at the app')
     if SHOTS: host.screenshot(path=os.path.join(SHOTS, 's2_host_qr.png'))
     # The QR code on screen decodes to the link
@@ -112,20 +112,25 @@ with sync_playwright() as p:
     room = list(rooms)[0]
     r = rooms[room]
     raw = host.evaluate(f"async () => (await (await import('./js/events.js')).getGameEvents('{gid}')).length")
-    check(isinstance(r.get('ctx'), str) and len(r.get('events', {})) == raw, f"context + all {raw} events uploaded")
+    check(isinstance(r.get('ctx'), str) and len(r.get('events', {}).get(gid, {})) == raw, f"context + all {raw} events uploaded under the game")
     blob = json.dumps(dump)
     # Short names can turn up inside random ciphertext by chance; check the ones that can't.
     leaked = [n for n in NAMES if len(n) >= 4 and n in blob]
     check(not leaked, f'no names in the cloud (found: {leaked})')
-    check(gid not in blob and 'playerIn' not in blob, 'events are encrypted (no ids or fields readable)')
+    check('playerIn' not in blob and 'periodStart' not in blob, 'events are encrypted (no fields readable)')
     check(room in link and room != gid, 'room id is random, not the game id')
     check(host.locator('.sync-icon').count() == 1, 'sync icon in the clock bar once shared')
 
     # ---- viewer joins
     view.goto(link)
-    view.wait_for_selector('text=Who’s watching?')
-    check('#/view/g/' in view.url and '/join/' not in view.url, 'game key removed from the address bar')
+    view.wait_for_selector('text=Who are you?')
+    check('#/view/s/' in view.url and '/join/' not in view.url, 'key removed from the address bar')
     view.click('.list-item:has-text("Kelly")')
+    view.wait_for_selector('.viewer .game-row', timeout=15000)
+    check(wait_for(lambda: 'Enter game' in view.inner_text('.viewer .game-row')), 'season page: started game has Enter game')
+    check('You: Viewer' in view.inner_text('.viewer .game-row'), 'season page shows this coach’s role for the game')
+    if SHOTS: view.screenshot(path=os.path.join(SHOTS, 's2_viewer_season.png'))
+    view.click('.viewer .game-row a:has-text("Enter game")')
     view.wait_for_selector('.viewer .ftile', timeout=15000)
     check(view.locator('.viewer .ftile:not(.empty)').count() == 6, 'viewer sees 6 on the field')
     check('Ava' in view.inner_text('.field-area') and 'Fay' in view.inner_text('.field-area'), 'viewer sees names from the QR code')
@@ -222,18 +227,36 @@ with sync_playwright() as p:
     check(denied == 'denied', f'another phone cannot write to the game ({denied})')
 
     # ---- host deletes the cloud copy
-    view.goto(URL + f'#/view/g/{room}'); view.wait_for_selector('.viewer .ftile')
+    # ---- per-game roles: take Kelly's role away for this game, then give her Stats
+    host.goto(URL + f'#/g/{gid}'); host.wait_for_selector('.coach-row')
+    host.click('.coach-row:has-text("Kelly") .role-chip:has-text("Viewer")')
+    host.wait_for_selector('.coach-row:has-text("Kelly"):has-text("No access")')
+    view.goto(URL + f'#/view/s/{room}'); view.wait_for_selector('.viewer .game-row')
+    check(wait_for(lambda: 'No access' in view.inner_text('.viewer .game-row')), 'no role for the game: no access on the coach’s phone')
+    host.click('.coach-row:has-text("Kelly") .role-chip:has-text("Stats")')
+    host.wait_for_selector('.coach-row:has-text("Kelly"):has-text("Stats (this game)")')
+    check(wait_for(lambda: 'You: Stats' in view.inner_text('.viewer .game-row')), 'role change reaches the coach’s phone')
+
+    # ---- one game's cloud copy deleted: gone from the cloud, kept on the phones
+    host.evaluate(f"async () => (await import('./js/share.js')).deleteGameCloud('{gid}')")
+    check(wait_for(lambda: gid not in json.dumps(admin('/__admin/dump')['tree'].get('games', {}).get(room, {}).get('events', {}))), 'this game’s events removed from the cloud')
+    view.goto(URL + f'#/view/r/{gid}'); view.wait_for_selector('.report-table')
+    check('Dee' in view.inner_text('.report-table'), 'coach’s phone keeps a game whose cloud copy was deleted')
+
+    # ---- host stops sharing: the whole cloud copy goes
+    view.goto(URL + f'#/view/s/{room}'); view.wait_for_selector('.viewer .game-row')
+    host.goto(URL + f'#/live/{gid}'); host.wait_for_selector('.ftile')
     host.click('.sync-icon'); host.wait_for_selector('.qr-box svg')
     host.click('.sheet button:has-text("Stop sharing")')
-    host.click('.sheet button:has-text("Delete cloud copy")')
+    host.click('.sheet button.danger:has-text("Stop sharing") >> nth=-1')
     check(wait_for(lambda: 'games' not in admin('/__admin/dump')['tree']), 'cloud copy deleted')
     check(host.evaluate(f"async () => (await (await import('./js/events.js')).getGameEvents('{gid}')).length") > 0, 'host keeps the whole game')
-    check(wait_for(lambda: 'No longer shared' in view.inner_text('.view-status') or 'no longer shared' in view.inner_text('.viewer')), 'viewer told the game is no longer shared')
+    check(wait_for(lambda: 'No longer shared' in view.inner_text('.viewer')), 'coach’s phone told it is no longer shared')
     view.goto(URL + f'#/view/r/{gid}'); view.wait_for_selector('.report-table')
     check('Dee' in view.inner_text('.report-table'), 'viewer keeps what it already had')
 
     # ---- expiry: reads stop, host cleans up on next open
-    host.evaluate(f"async () => (await import('./js/share.js')).startShare('{gid}')")
+    host.evaluate(f"async () => (await import('./js/share.js')).startShare('{tid}')")
     check(wait_for(lambda: 'games' in admin('/__admin/dump')['tree']), 'shared again (new room)')
     room2 = list(admin('/__admin/dump')['tree']['games'])[0]
     check(room2 != room, 'a new room id after re-sharing')
@@ -246,7 +269,7 @@ with sync_playwright() as p:
     }""", room2)
     check(readable == 'denied', f'expired room cannot be read ({readable})')
     QUIET['net'] = False
-    host.evaluate("""async (gid) => { const db = await import('./js/db.js'); const s = await db.getMeta('share:' + gid); await db.setMeta('share:' + gid, { ...s, expiresAt: Date.now() - 1 }); }""", gid)
+    host.evaluate("""async (tid) => { const db = await import('./js/db.js'); const s = await db.getMeta('share:t:' + tid); await db.setMeta('share:t:' + tid, { ...s, expiresAt: Date.now() - 1 }); }""", tid)
     n = host.evaluate("async () => (await import('./js/share.js')).cleanupExpired()")
     check(n == 1 and 'games' not in admin('/__admin/dump')['tree'], 'host deletes expired rooms when the app opens')
 

@@ -70,7 +70,7 @@ export async function render({ params }) {
   });
   root.addEventListener('pointerdown', () => { if (ctx) ctx.lastTouch = Date.now(); }, true);
   ctx.owed = (await tournamentOwed(data)).before[game.id] || {};
-  ctx.shared = !!(await getShare(game.id));
+  ctx.shared = !!(await getShare(game.tournamentId));
   await reload();
   ctx.timer = setInterval(tick, 250);
   ctx.onVisible = () => { if (document.visibilityState === 'visible') { keepAwake(); tick(); } };
@@ -196,7 +196,7 @@ function clockBar(s) {
     h('div.cb-left', h('div.cb-period', periodLabel(s.clock.period || 1)), h('div.cb-score', `${sc.us}–${sc.them}`)),
     clockBtn,
   ];
-  const right = h('div.cb-right', syncIcon(c.game.id, c.shared));
+  const right = h('div.cb-right', syncIcon(c.game.tournamentId, c.shared));
   if (c.fs.clockMode === 'stop' && s.clock.phase === 'live') {
     right.append(h('button.btn.stopstart', {
       type: 'button', class: s.clock.running ? 'danger' : 'primary',
@@ -1055,7 +1055,7 @@ async function menu() {
   if (!c) return;
   const s = compute();
   const r = await sheet('Game', (close) => [
-    syncConfigured() ? h('button.btn.block', { type: 'button', onclick: () => close('share') }, c.shared ? 'Share game (QR) · shared' : 'Share game (QR) with viewer phones') : null,
+    syncConfigured() ? h('button.btn.block', { type: 'button', onclick: () => close('share') }, c.shared ? `Share ${c.tournament.kind === 'season' ? 'season' : 'tournament'} (QR) · shared` : `Share ${c.tournament.kind === 'season' ? 'season' : 'tournament'} (QR) with coaches’ phones`) : null,
     h('button.btn.block', { type: 'button', onclick: () => close('notes') }, 'Game notes'),
     h('button.btn.block', { type: 'button', onclick: () => close('log') }, 'Event log (edit or delete subs, goals, plays)'),
     h('button.btn.block', { type: 'button', onclick: () => close('plays') }, c.keyPlaysHidden ? 'Show key-play buttons' : 'Hide key-play buttons'),
@@ -1066,8 +1066,8 @@ async function menu() {
     h('p.small.muted', c.wakeLockOk === false ? 'This phone didn’t allow keeping the screen awake; set Auto-Lock to Never in iPhone Settings during games.' : 'The screen stays awake on this page.'),
   ]);
   if (r === 'share') {
-    await openShareSheet(c.game.id);
-    if (ctx === c) { c.shared = !!(await getShare(c.game.id)); build(); }
+    await openShareSheet(c.game.tournamentId);
+    if (ctx === c) { c.shared = !!(await getShare(c.game.tournamentId)); build(); }
   }
   if (r === 'notes') hostNotes(c.game.id, { team: c.team, tournament: c.tournament });
   if (r === 'log') eventLog();

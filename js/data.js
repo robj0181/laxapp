@@ -100,6 +100,15 @@ export function periodShort(t, p) {
   return t.format === 'sixes' && t.formatSettings.periods === 2 ? `H${p}` : `Q${p}`;
 }
 
+/** Date order: earlier start first; games without a date after, in the order they were added. */
+export function compareGames(a, b, order = []) {
+  const ta = a.startTime || '';
+  const tb = b.startTime || '';
+  if (ta && tb && ta !== tb) return ta < tb ? -1 : 1;
+  if (!!ta !== !!tb) return ta ? -1 : 1;
+  return order.indexOf(a.id) - order.indexOf(b.id) || (a.createdAt || 0) - (b.createdAt || 0);
+}
+
 /** Everything a tournament screen needs, in one read. */
 export async function loadTournament(id) {
   const tournament = await db.get('tournaments', id);
@@ -107,8 +116,10 @@ export async function loadTournament(id) {
   const [games, players, allEntries, allLineups, team] = await Promise.all([
     db.getAllBy('games', 'tournamentId', id), getPlayers(), db.getAll('rosterEntries'), db.getAll('lineups'), getTeam(),
   ]);
+  // Games in date order (ascending); undated games after, in the order added.
   const order = tournament.gameIds || [];
-  games.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  games.sort((a, b) => compareGames(a, b, order));
+  tournament.gameIds = games.map((g) => g.id);
   const gameIds = new Set(games.map((g) => g.id));
   const entries = allEntries.filter((e) => gameIds.has(e.gameId));
   const lineups = Object.fromEntries(allLineups.filter((l) => gameIds.has(l.gameId))
@@ -128,15 +139,6 @@ export async function addGame(tournament, game) {
     ...game,
   });
   tournament.gameIds = [...(tournament.gameIds || []), g.id];
-  if (isSeason(tournament) && g.startTime) {
-    // A season's games go in date order (games without a date stay where they are).
-    const all = await db.getAllBy('games', 'tournamentId', tournament.id);
-    const when = new Map(all.map((x) => [x.id, x.startTime || '']));
-    const ids = tournament.gameIds.filter((id) => id !== g.id);
-    const at = ids.findIndex((id) => when.get(id) && when.get(id) > g.startTime);
-    ids.splice(at < 0 ? ids.length : at, 0, g.id);
-    tournament.gameIds = ids;
-  }
   await saveTournament(tournament);
   return g;
 }

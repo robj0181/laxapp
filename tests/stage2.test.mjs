@@ -4,15 +4,15 @@ import assert from 'node:assert/strict';
 import {
   encryptJson, decryptJson, newKeyText, packJson, unpackJson, shortUuid, longUuid, randomId, b64urlEncode, b64urlDecode,
 } from '../js/crypto.js';
-import { buildContext, buildPayload, expiryFor } from '../js/share.js';
+import { buildContext, buildPayload, gameExpiry, roomExpiry, gameTag } from '../js/share.js';
 import { qrMatrix } from '../js/qr.js';
 
 test('encrypt and decrypt with a per-game key', async () => {
   const key = newKeyText();
   assert.equal(key.length, 43);
-  const ev = { id: 'e1', kind: 'sub', playerIn: 'p1', gameClock: 611.4 };
+  const ev = { id: 'e1', kind: 'sub', playerIn: 'player-marker-123', gameClock: 611.4 };
   const text = await encryptJson(key, ev);
-  assert.ok(!text.includes('p1') && !text.includes('sub'), 'ciphertext hides the content');
+  assert.ok(!text.includes('player-marker') && !text.includes('playerIn'), 'ciphertext hides the content');
   assert.deepEqual(await decryptJson(key, text), ev);
   await assert.rejects(() => decryptJson(newKeyText(), text), 'another key cannot read it');
   const [iv, ct] = text.split('.');
@@ -45,43 +45,51 @@ test('packed payload round-trips and is compressed', async () => {
 const P = (id, first, last, nick, jersey) => ({ id, firstName: first, lastName: last, nickname: nick, jersey, defaultSixesPos: 'A', defaultFieldPos: 'M' });
 const data = {
   tournament: { id: 'T1', name: 'Memorial Day Classic', format: 'sixes', formatSettings: { periods: 2, periodLengthSec: 1020, playersOnField: 6, restartLabel: 'Faceoff' }, tournamentAvailability: { p3: true }, gameIds: ['G1', 'G2'], endDate: '2026-05-25' },
-  games: [{ id: 'G1', opponent: 'Huntington Hawks', periodLengthSec: 1020, status: 'final' }, { id: 'G2', opponent: 'Cold Spring', periodLengthSec: 1020, status: 'live' }],
+  games: [{ id: 'G1', opponent: 'Huntington Hawks', periodLengthSec: 1020, status: 'final', startTime: '2026-05-23T09:00' }, { id: 'G2', opponent: 'Cold Spring', periodLengthSec: 1020, status: 'live', coachRoles: { c1: ['Stats', 'Clock'] } }],
   players: [P('p1', 'Johnny', 'Smithers', '', '12'), P('p2', 'Avery', 'Jonesworth', 'Ace', '7'), P('p3', 'Quinn', 'Zabriskie', '', '3')],
   entries: [{ id: 'G2:p1', gameId: 'G2', playerId: 'p1', available: true, positions: { 1: 'D' } }, { id: 'G1:p2', gameId: 'G1', playerId: 'p2', available: false }],
   lineups: { 'G2:1': { id: 'G2:1', gameId: 'G2', period: 1, goalieId: 'p2', formation: '3-2', slots: { LA: 'p1' } }, 'G1:1': { id: 'G1:1', gameId: 'G1', period: 1, slots: {} } },
-  team: { name: 'Northport', primary: '#1b2a4a', accent: '#f2b705', coaches: [{ name: 'Coach Rob' }], defaults: { flags: { behindPct: 80 }, rotation: { amberSec: 180, redSec: 360 }, keyPlays: ['gb'], customPlays: [{ id: 'c1', label: 'Hustle' }] } },
+  team: { name: 'Northport', primary: '#1b2a4a', accent: '#f2b705', coaches: [{ id: 'c1', name: 'Coach Rob', defaultRoles: ['Subs'] }, { id: 'c2', name: 'Kelly', defaultRoles: ['Viewer'] }], defaults: { flags: { behindPct: 80 }, rotation: { amberSec: 180, redSec: 360 }, keyPlays: ['gb'], customPlays: [{ id: 'c1', label: 'Hustle' }] } },
 };
 const owed = { before: { G2: { p1: 45 } }, after: { G2: {} } };
 
 test('the uploaded context holds ids only: no names of any kind', () => {
-  const ctx = buildContext(data, owed, 'G2');
+  const ctx = buildContext(data, owed);
   const text = JSON.stringify(ctx);
-  for (const name of ['Johnny', 'Smithers', 'Avery', 'Jonesworth', 'Ace', 'Quinn', 'Zabriskie', 'Coach Rob', 'Northport', 'Memorial', 'Huntington', 'Cold Spring']) {
+  for (const name of ['Johnny', 'Smithers', 'Avery', 'Jonesworth', 'Ace', 'Quinn', 'Zabriskie', 'Coach Rob', 'Kelly', 'Northport', 'Memorial', 'Huntington', 'Cold Spring']) {
     assert.ok(!text.includes(name), `context must not contain "${name}"`);
   }
   assert.ok(!/"jersey"/.test(text), 'no jersey numbers either');
-  assert.equal(ctx.game.index, 1);
-  assert.deepEqual(ctx.entries.map((e) => e.id), ['G2:p1'], 'only this game’s roster entries');
-  assert.deepEqual(ctx.lineups.map((l) => l.id), ['G2:1']);
-  assert.deepEqual(ctx.owedBefore, { p1: 45 });
+  assert.equal(ctx.v, 2);
+  assert.deepEqual(ctx.games.map((g) => g.id), ['G1', 'G2'], 'every game of the season/tournament');
+  const g2 = ctx.games[1];
+  assert.equal(g2.index, 1);
+  assert.deepEqual(g2.entries.map((e) => e.id), ['G2:p1'], 'each game carries its own roster entries');
+  assert.deepEqual(g2.lineups.map((l) => l.id), ['G2:1']);
+  assert.deepEqual(g2.owedBefore, { p1: 45 });
   assert.deepEqual(ctx.tournamentAvailability, { p3: true });
+  assert.deepEqual(g2.roles, { c1: ['Stats', 'Clock'], c2: ['Viewer'] }, 'per-game roles, else each coach’s defaults');
+  assert.deepEqual(buildContext(data, owed, { skip: ['G1'] }).games.map((g) => g.id), ['G2'], 'removed games are left out');
 });
 
 test('the QR payload carries the names (and only short ones)', () => {
-  const pl = buildPayload(data, 'G2');
+  const pl = buildPayload(data);
   assert.deepEqual(pl.roster.map((r) => r[2]), ['Johnny', 'Ace', 'Quinn'], 'nickname, else first name');
   assert.ok(!JSON.stringify(pl).includes('Smithers'), 'no last names');
-  assert.equal(pl.opponent, 'Cold Spring');
-  assert.deepEqual(pl.coaches, ['Coach Rob']);
+  assert.deepEqual(pl.opponents, { [gameTag('G1')]: 'Huntington Hawks', [gameTag('G2')]: 'Cold Spring' });
+  assert.deepEqual(pl.coaches.map((c) => c[1]), ['Coach Rob', 'Kelly']);
 });
 
-test('cloud copy expires 7 days after the tournament end date, never beyond the rules’ limit', () => {
+test('each game’s cloud copy expires 7 days after the game; the room after the last game', () => {
+  const day = 86400000;
+  const ended = new Date(2026, 4, 23, 11).getTime();
+  assert.equal(gameExpiry({ status: 'final' }, [{ wallTime: ended - 5000 }, { wallTime: ended }]), ended + 7 * day);
+  assert.equal(gameExpiry({ status: 'live' }, [{ wallTime: ended }]), null, 'not until the game is over');
   const now = new Date(2026, 4, 20, 12).getTime();
-  const exp = new Date(expiryFor({ endDate: '2026-05-25' }, now));
-  assert.equal(exp.getDate(), 1); // June 1 (May 25 + 7)
-  assert.equal(exp.getMonth(), 5);
-  assert.equal(expiryFor({ endDate: '' }, now), now + 7 * 86400000, 'no end date: 7 days from now');
-  assert.ok(expiryFor({ endDate: '2027-12-31' }, now) < now + 60 * 86400000);
+  const r = roomExpiry([{ id: 'a', status: 'planned', startTime: '2026-05-30T10:00' }], {}, now);
+  assert.equal(new Date(r).getDate(), 6, 'a planned game keeps the room until 7 days after its date (June 6)');
+  assert.ok(roomExpiry([{ id: 'a', status: 'planned', startTime: '2027-05-30T10:00' }], {}, now) < now + 60 * day, 'never beyond the rules’ limit');
+  assert.equal(roomExpiry([], {}, now), now + 7 * day);
 });
 
 test('a realistic join link fits a comfortably scannable QR code', async () => {

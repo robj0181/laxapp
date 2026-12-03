@@ -1,10 +1,10 @@
-// Viewer phones (Stage 2): games shared by a host, kept in a separate
+// Viewer phones (Stage 2): seasons and tournaments shared by a host, kept in a separate
 // database ('lax-view') so viewing never touches this phone's own roster,
 // tournaments or games. Events arrive encrypted from Firebase, are decrypted
 // with the key from the QR code, and run through the same engines the host
 // uses, so flags, minutes and reports match.
 import { createCloud } from './cloud.js';
-import { decryptJson, encryptJson, longUuid } from './crypto.js';
+import { decryptJson, encryptJson, longUuid, shortUuid } from './crypto.js';
 import { uuid } from './ids.js';
 import { NOTE_MAX } from './events.js';
 import { resolveEvents, compareEvents } from './events.js';
@@ -87,11 +87,11 @@ function viewerCloud() {
 
 // ---------------------------------------------------------------- joining
 
-/** Save a game from a join link. Returns the room record. */
+/** Save a shared season/tournament from a join link. Returns the room record. */
 export async function joinRoom({ room, key, payload }) {
   const old = await getRoom(room);
   const rec = {
-    ...(old || { joinedAt: Date.now(), coach: null, ctx: null, lastAt: 0 }),
+    ...(old || { joinedAt: Date.now(), coach: null, ctx: null, games: {}, lastAt: 0 }),
     room,
     key,
     payload, // names: kept only on this phone
@@ -124,9 +124,30 @@ async function storeEvents(rec, entries) {
 async function storeCtx(rec, text) {
   try {
     const ctx = await decryptJson(rec.key, text);
-    await updateRoom(rec.room, (cur) => ({ ...cur, ctx, gameId: ctx.game.id, tournamentId: ctx.tournamentId }));
+    if (ctx.v !== 2 || !Array.isArray(ctx.games)) return false;
+    // Remember every game ever seen: when the host's cloud copy of an old game
+    // is deleted, this phone keeps that game and its events.
+    await updateRoom(rec.room, (cur) => ({
+      ...cur, ctx, tournamentId: ctx.tournamentId,
+      games: { ...(cur.games || {}), ...Object.fromEntries(ctx.games.map((g) => [g.id, g])) },
+    }));
     return true;
   } catch { return false; }
+}
+
+/** [id, text] pairs from events/notes data at any level: {gid: {id: text}}, {id: text} or text. */
+function flatten(parts, data) {
+  const out = [];
+  if (data == null) return out; // deletions in the cloud never delete what this phone has
+  if (parts.length === 1) {
+    for (const [k, v] of Object.entries(data)) {
+      if (typeof v === 'string') out.push([k.split('/').pop(), v]); // multi-location update: "gameId/eventId"
+      else if (v && typeof v === 'object') out.push(...Object.entries(v));
+    }
+  }
+  if (parts.length === 2 && typeof data === 'object') out.push(...Object.entries(data));
+  if (parts.length === 3) out.push([parts[2], data]);
+  return out;
 }
 
 /** Apply one Firebase stream message to the stored copy. True if anything changed. */
@@ -139,20 +160,16 @@ export async function applyRemote(rec, path, data, kind) {
       return false;
     }
     if (typeof data.ctx === 'string') changed = (await storeCtx(rec, data.ctx)) || changed;
-    if (data.events && typeof data.events === 'object') changed = (await storeEvents(rec, Object.entries(data.events))) > 0 || changed;
-    if (data.notes && typeof data.notes === 'object') changed = (await storeEvents(rec, Object.entries(data.notes))) > 0 || changed;
+    for (const k of ['events', 'notes']) if (data[k] && typeof data[k] === 'object') changed = (await storeEvents(rec, flatten([k], data[k]))) > 0 || changed;
     return changed;
   }
   if (parts[0] === 'ctx' && typeof data === 'string') return storeCtx(rec, data);
-  if (parts[0] === 'events' || parts[0] === 'notes') {
-    if (parts.length === 1 && data && typeof data === 'object') return (await storeEvents(rec, Object.entries(data))) > 0;
-    if (parts.length === 2) return (await storeEvents(rec, [[parts[1], data]])) > 0;
-  }
+  if (parts[0] === 'events' || parts[0] === 'notes') return (await storeEvents(rec, flatten(parts, data))) > 0;
   return false;
 }
 
 /**
- * Follow a shared game. onChange() after new data is stored; onState(state)
+ * Follow a shared season/tournament. onChange() after new data is stored; onState(state)
  * with 'live' | 'offline' | 'denied'. Returns {stop, kick}.
  */
 export function follow(room, { onChange, onState }) {
@@ -193,16 +210,16 @@ async function viewerDevice() {
  * Add a game note from this viewer phone. It is saved here at once and
  * uploaded (encrypted) when there is signal; the host adds it to the game.
  */
-export async function addViewerNote(room, { text, author, period, gameClock, phase }) {
+export async function addViewerNote(room, gameId, { text, author, period, gameClock, phase }) {
   const clean = String(text || '').trim().slice(0, NOTE_MAX);
   if (!clean) return null;
   const rec = await getRoom(room);
-  if (!rec?.ctx) throw new Error('Wait until the game has loaded.');
+  if (!rec?.games?.[gameId]) throw new Error('Wait until the game has loaded.');
   const dev = await viewerDevice();
   dev.seq += 1;
   await run(['meta'], 'readwrite', (t) => t.objectStore('meta').put({ key: 'device', value: dev }));
   const ev = {
-    id: uuid(), gameId: rec.ctx.game.id, deviceId: dev.deviceId, role: 'Viewer', seq: dev.seq, wallTime: Date.now(),
+    id: uuid(), gameId, deviceId: dev.deviceId, role: 'Viewer', seq: dev.seq, wallTime: Date.now(),
     kind: 'note', text: clean, author: author || '', period: period ?? null, gameClock: gameClock ?? null, phase: phase || null,
   };
   await run(['events'], 'readwrite', (t) => t.objectStore('events').put({ k: `${room}:${ev.id}`, room, ev }));
@@ -227,7 +244,7 @@ async function flushNow(room) {
   let rec = await getRoom(room);
   for (const ev of [...(rec?.pendingNotes || [])]) {
     try {
-      await viewerCloud().put(`games/${room}/notes/${ev.id}`, await encryptJson(rec.key, ev));
+      await viewerCloud().put(`games/${room}/notes/${ev.gameId}/${ev.id}`, await encryptJson(rec.key, ev));
     } catch (err) {
       if (!err.denied) break; // no signal: keep it for later
       // Refused: already uploaded, or the game is no longer shared. Either way, stop retrying.
@@ -239,19 +256,37 @@ async function flushNow(room) {
 
 // ---------------------------------------------------------------- data for the engines
 
-/** Events of a room, decrypted, corrections applied. */
-export async function roomResolvedEvents(room) {
-  const raw = (await roomEvents(room)).map((r) => r.ev).sort(compareEvents);
-  return resolveEvents(raw);
+/** Events of one game (from every room of its season/tournament), decrypted, corrections applied. */
+export async function gameResolvedEvents(gameId) {
+  const all = [];
+  const ids = new Set();
+  for (const r of await getRooms()) {
+    if (!r.games?.[gameId]) continue;
+    for (const row of await roomEvents(r.room)) if (row.ev.gameId === gameId && !ids.has(row.ev.id)) { ids.add(row.ev.id); all.push(row.ev); }
+  }
+  return resolveEvents(all.sort(compareEvents));
 }
 
-/** Players for a room: ids and positions from the context, names from the QR code. */
+const tag = (id) => shortUuid(id).slice(0, 8);
+
+/** Players: ids and positions from the context, names from the QR code. */
 function roomPlayers(rec) {
   const names = new Map((rec.payload?.roster || []).map(([id, jersey, name]) => [longUuid(id), { jersey, name }]));
   return (rec.ctx?.players || []).map((p) => {
     const n = names.get(p.id) || {};
     return { id: p.id, jersey: n.jersey || '', nickname: n.name || '', firstName: '', lastName: '', defaultSixesPos: p.defaultSixesPos, defaultFieldPos: p.defaultFieldPos };
   });
+}
+
+/** Coaches from the QR code: [{id, name}]. */
+export function roomCoaches(rec) {
+  return (rec.payload?.coaches || []).map(([id, name]) => ({ id: longUuid(id), name }));
+}
+
+/** This phone's roles for a game (from the host's coach roles for that game). */
+export function myRoles(rec, game) {
+  if (!rec?.coach?.id) return [];
+  return game?.roles?.[rec.coach.id] || [];
 }
 
 /** The team as the host set it up, from the QR code and context. */
@@ -265,45 +300,58 @@ export function roomTeam(rec, own = {}) {
     accent: pl.colors?.[1] || own.accent,
     dark: own.dark,
     highContrast: own.highContrast,
-    coaches: (pl.coaches || []).map((name, i) => ({ id: `c${i}`, name })),
+    coaches: roomCoaches(rec),
     defaults: { flags: st.flags, rotation: st.rotation, keyPlays: st.keyPlays, customPlays: st.customPlays || [] },
   });
 }
 
+const byDate = (a, b) => ((a.startTime || '') && (b.startTime || '') && a.startTime !== b.startTime
+  ? (a.startTime < b.startTime ? -1 : 1)
+  : (!!(b.startTime) - !!(a.startTime)) || a.viewIndex - b.viewIndex);
+
 /**
- * Everything the engines and report screens need for one tournament, built
- * from the games of it this phone has joined. Same shape as loadTournament().
+ * Everything the engines and report screens need for one season or
+ * tournament, from what this phone has received. Same shape as
+ * loadTournament(). Games whose cloud copy was deleted are still here.
  */
 export async function tournamentData(tournamentId) {
-  const rooms = (await getRooms()).filter((r) => r.ctx && r.ctx.tournamentId === tournamentId)
-    .sort((a, b) => a.ctx.game.index - b.ctx.game.index);
+  const rooms = (await getRooms()).filter((r) => r.ctx && r.tournamentId === tournamentId)
+    .sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
   if (!rooms.length) return null;
   const last = rooms[rooms.length - 1];
   const ctx = last.ctx;
   const byId = new Map();
-  for (const r of rooms) for (const p of roomPlayers(r)) byId.set(p.id, { ...(byId.get(p.id) || {}), ...p, jersey: p.jersey || byId.get(p.id)?.jersey || '', nickname: p.nickname || byId.get(p.id)?.nickname || '' });
-  const games = rooms.map((r) => ({
-    id: r.ctx.game.id, tournamentId, opponent: r.payload?.opponent || '', periodLengthSec: r.ctx.game.periodLengthSec,
-    status: r.ctx.game.status, viewIndex: r.ctx.game.index, room: r.room,
-  }));
+  for (const r of rooms) for (const p of roomPlayers(r)) {
+    const old = byId.get(p.id) || {};
+    byId.set(p.id, { ...old, ...p, jersey: p.jersey || old.jersey || '', nickname: p.nickname || old.nickname || '' });
+  }
+  const gameCtx = new Map();
+  for (const r of rooms) for (const g of Object.values(r.games || {})) gameCtx.set(g.id, { ...g, room: r.room, opponent: r.payload?.opponents?.[tag(g.id)] || gameCtx.get(g.id)?.opponent || '' });
+  const games = [...gameCtx.values()].map((g) => ({
+    id: g.id, tournamentId, opponent: g.opponent, periodLengthSec: g.periodLengthSec, status: g.status,
+    startTime: g.startTime || '', viewIndex: g.index, roles: g.roles || {}, room: g.room,
+  })).sort(byDate);
+  games.forEach((g, i) => { g.viewIndex = i; });
   const tournament = {
-    id: tournamentId, kind: ctx.kind || 'tournament', name: last.payload?.tournament || (ctx.kind === 'season' ? 'Season' : 'Tournament'), format: ctx.format, formatSettings: ctx.formatSettings,
+    id: tournamentId, kind: ctx.kind || 'tournament', name: last.payload?.tournament || (ctx.kind === 'season' ? 'Season' : 'Tournament'),
+    format: ctx.format, formatSettings: ctx.formatSettings,
     tournamentAvailability: ctx.tournamentAvailability || {}, gameIds: games.map((g) => g.id), startDate: '', endDate: '',
   };
-  const entries = rooms.flatMap((r) => r.ctx.entries || []);
-  const lineups = Object.fromEntries(rooms.flatMap((r) => r.ctx.lineups || []).map((l) => normalizeLineup(l, ctx.format)).map((l) => [l.id, l]));
+  const all = [...gameCtx.values()];
+  const entries = all.flatMap((g) => g.entries || []);
+  const lineups = Object.fromEntries(all.flatMap((g) => g.lineups || []).map((l) => normalizeLineup(l, ctx.format)).map((l) => [l.id, l]));
   const players = [...byId.values()].sort((a, b) => {
     const ja = a.jersey !== '' && Number.isFinite(+a.jersey) ? +a.jersey : 9999;
     const jb = b.jersey !== '' && Number.isFinite(+b.jersey) ? +b.jersey : 9999;
     return ja - jb || a.nickname.localeCompare(b.nickname);
   });
   const owed = {
-    before: Object.fromEntries(rooms.map((r) => [r.ctx.game.id, r.ctx.owedBefore || {}])),
-    after: Object.fromEntries(rooms.map((r) => [r.ctx.game.id, r.ctx.owedAfter || {}])),
-    next: last.ctx.owedAfter || {},
+    before: Object.fromEntries(all.map((g) => [g.id, g.owedBefore || {}])),
+    after: Object.fromEntries(all.map((g) => [g.id, g.owedAfter || {}])),
+    next: (gameCtx.get(games[games.length - 1]?.id) || {}).owedAfter || {},
   };
   const eventsByGame = {};
-  for (const r of rooms) eventsByGame[r.ctx.game.id] = await roomResolvedEvents(r.room);
+  for (const g of games) eventsByGame[g.id] = await gameResolvedEvents(g.id);
   return { data: { tournament, games, players, entries, lineups, team: roomTeam(last) }, owed, eventsByGame, rooms };
 }
 
@@ -314,9 +362,9 @@ export const VIEW_SOURCE = {
     return t ? buildReport(t) : null;
   },
   async loadGame(gid) {
-    const rec = (await getRooms()).find((r) => r.ctx && r.ctx.game.id === gid);
+    const rec = (await getRooms()).find((r) => r.games?.[gid]);
     if (!rec) return null;
-    const t = await tournamentData(rec.ctx.tournamentId);
+    const t = await tournamentData(rec.tournamentId);
     const r = buildReport(t);
     return { game: r.games.find((g) => g.id === gid), r };
   },

@@ -14,13 +14,19 @@
           ".write": "auth != null && root.child('games').child($room).child('meta/hostUid').val() === auth.uid"
         },
         "events": {
-          "$id": {
-            ".write": "auth != null && root.child('games').child($room).child('meta/hostUid').val() === auth.uid"
+          "$gid": {
+            ".write": "auth != null && root.child('games').child($room).child('meta/hostUid').val() === auth.uid && !newData.exists()",
+            "$id": {
+              ".write": "auth != null && root.child('games').child($room).child('meta/hostUid').val() === auth.uid"
+            }
           }
         },
         "notes": {
-          "$id": {
-            ".write": "auth != null && root.child('games').child($room).child('meta/expiresAt').val() > now && !data.exists() && newData.isString() && newData.val().length < 20000"
+          "$gid": {
+            ".write": "auth != null && root.child('games').child($room).child('meta/hostUid').val() === auth.uid && !newData.exists()",
+            "$id": {
+              ".write": "auth != null && root.child('games').child($room).child('meta/expiresAt').val() > now && !data.exists() && newData.isString() && newData.val().length < 20000"
+            }
           }
         }
       }

@@ -1,9 +1,11 @@
-// Host sharing UI (Stage 2): the Share sheet with the QR code, the small
-// sync-status icon for the clock bar, and "Delete cloud copy".
+// Host sharing UI: the Share sheet with the QR code (one per season or
+// tournament), the small sync-status icon for the clock bar, and deleting the
+// cloud copy (whole season/tournament, or one game).
 import { h, sheet, confirmSheet, toast } from '../ui.js';
 import { qrSvg } from '../qr.js';
+import { get as dbGet } from '../db.js';
 import {
-  startShare, getShare, shareLink, deleteShare, syncStatus, syncGame, syncConfigured,
+  startShare, getShare, shareLink, deleteShare, deleteGameCloud, syncStatus, syncShare, syncConfigured,
 } from '../share.js';
 
 function svgNode(markup) {
@@ -16,57 +18,72 @@ function statusText(st, share) {
   if (st.state === 'ok') return '✓ Viewers are up to date.';
   if (st.state === 'uploading') return `↻ Uploading${st.pending ? ` (${st.pending} waiting)` : '…'}`;
   if (st.state === 'offline') return `⚠ No signal. ${st.pending || 0} update${st.pending === 1 ? '' : 's'} waiting; they upload when signal returns.`;
-  if (st.state === 'expired') return 'This game’s cloud copy has expired.';
+  if (st.state === 'expired') return 'The cloud copy has expired.';
   return `⚠ ${st.error || 'Upload problem; retrying.'}`;
 }
 
-/** Full-screen QR code for viewers to scan. Turns sharing on first. */
-export async function openShareSheet(gameId) {
+/** Full-screen QR code for a season or tournament. Turns sharing on first. */
+export async function openShareSheet(tournamentId) {
   if (!syncConfigured()) {
     await confirmSheet('Multi-phone isn’t set up', 'Sharing needs the Firebase settings added to the app first (a one-time setup). Single-phone use works without it.', { ok: 'OK' });
     return;
   }
-  const existing = await getShare(gameId);
-  if (!existing) {
-    const ok = await confirmSheet('Share this game?',
-      'Viewer phones that scan the QR code see this game live (read-only). Game events are encrypted on this phone before upload; players’ names travel only in the QR code. The cloud copy is deleted 7 days after the tournament. This phone keeps everything either way.',
-      { ok: 'Share game' });
+  const t = await dbGet('tournaments', tournamentId);
+  const word = t?.kind === 'season' ? 'season' : 'tournament';
+  if (!(await getShare(tournamentId))) {
+    const ok = await confirmSheet(`Share this ${word}?`,
+      `Coaches who scan the QR code follow every game of this ${word} live, including games you add later; what each coach can do in a game comes from that game’s coach roles. Game events are encrypted on this phone before upload; players’ names travel only in the QR code. Each game’s cloud copy is deleted 7 days after the game. This phone keeps everything either way.`,
+      { ok: `Share ${word}` });
     if (!ok) return;
   }
   let share;
-  try { share = await startShare(gameId); } catch (err) { toast(err.message || String(err)); return; }
-  const link = await shareLink(gameId);
+  try { share = await startShare(tournamentId); } catch (err) { toast(err.message || String(err)); return; }
+  const link = await shareLink(tournamentId);
   const status = h('p.small.center.share-status');
-  const refresh = () => { status.textContent = statusText(syncStatus(gameId), share); };
-  const onSync = (e) => { if (e.detail?.gameId === gameId) refresh(); };
+  const refresh = () => { status.textContent = statusText(syncStatus(tournamentId), share); };
+  const onSync = (e) => { if (e.detail?.tournamentId === tournamentId) refresh(); };
   window.addEventListener('lax:sync', onSync);
   refresh();
-  syncGame(gameId);
-  const r = await sheet('Share game', (close) => [
-    h('div.qr-box', { 'aria-label': 'QR code to join this game' }, svgNode(qrSvg(link, { ecl: 'L' }))),
-    h('p.center', h('strong', 'Scan with the iPhone Camera.'), ' It opens in Safari as a read-only Viewer.'),
+  syncShare(tournamentId);
+  const r = await sheet(`Share ${t?.name || word}`, (close) => [
+    h('div.qr-box', { 'aria-label': `QR code to follow this ${word}` }, svgNode(qrSvg(link, { ecl: 'L' }))),
+    h('p.center', h('strong', 'Scan with the iPhone Camera.'), ` It opens in Safari and follows every game of this ${word}.`),
     status,
     h('div.row.center',
       h('button.btn', {
         type: 'button',
         onclick: async () => {
-          try { await navigator.clipboard.writeText(link); toast('Link copied. Send it only to coaches; it holds the game key and names.'); } catch { toast('Couldn’t copy on this phone.'); }
+          try { await navigator.clipboard.writeText(link); toast('Link copied. Send it only to coaches; it holds the key and names.'); } catch { toast('Couldn’t copy on this phone.'); }
         },
       }, 'Copy link'),
       h('button.btn.danger', { type: 'button', onclick: () => close('stop') }, 'Stop sharing')),
-    h('p.small.muted', 'Show the code again any time to add another phone. If you add players later, show it again so viewers get their names.'),
+    h('p.small.muted', 'Show the code again any time to add a coach. If you add players, coaches or opponents later, coaches who already joined can scan again to get the new names.'),
   ], { wide: true });
   window.removeEventListener('lax:sync', onSync);
-  if (r === 'stop') await confirmDeleteCloud(gameId);
+  if (r === 'stop') await confirmStopSharing(tournamentId);
 }
 
-/** Delete the cloud copy (asks first). Returns true if deleted. */
-export async function confirmDeleteCloud(gameId) {
-  const ok = await confirmSheet('Delete the cloud copy?', 'Viewer phones stop getting updates. They keep what they already have. This phone keeps the whole game.', { ok: 'Delete cloud copy', danger: true });
+/** Stop sharing a season/tournament (asks first). Returns true if deleted. */
+export async function confirmStopSharing(tournamentId) {
+  const ok = await confirmSheet('Stop sharing?', 'Deletes the whole cloud copy now. Coaches’ phones stop getting updates but keep what they already have. This phone keeps everything.', { ok: 'Stop sharing', danger: true });
   if (!ok) return false;
   try {
-    await deleteShare(gameId);
-    toast('Cloud copy deleted.');
+    await deleteShare(tournamentId);
+    toast('Sharing stopped; cloud copy deleted.');
+    return true;
+  } catch (err) {
+    toast(err.offline ? 'No signal. Try again when you have signal.' : `Couldn’t delete: ${err.message || err}`);
+    return false;
+  }
+}
+
+/** Delete one game's cloud copy now (asks first). */
+export async function confirmDeleteGameCloud(gameId) {
+  const ok = await confirmSheet('Delete this game’s cloud copy?', 'Coaches’ phones keep what they already have. This phone keeps the whole game. (It happens anyway 7 days after the game.)', { ok: 'Delete cloud copy', danger: true });
+  if (!ok) return false;
+  try {
+    await deleteGameCloud(gameId);
+    toast('Cloud copy of this game deleted.');
     return true;
   } catch (err) {
     toast(err.offline ? 'No signal. Try again when you have signal.' : `Couldn’t delete: ${err.message || err}`);
@@ -76,20 +93,20 @@ export async function confirmDeleteCloud(gameId) {
 
 /**
  * Small cloud icon for the clock bar: ✓ up to date · ↻ uploading · ⚠ offline.
- * Returns null for games that aren't shared. Tap opens the Share sheet.
+ * Returns null when the season/tournament isn't shared. Tap opens the Share sheet.
  */
-export function syncIcon(gameId, shared) {
+export function syncIcon(tournamentId, shared) {
   if (!shared) return null;
-  const el = h('button.sync-icon', { type: 'button', 'aria-label': 'Sharing status', onclick: () => openShareSheet(gameId) });
+  const el = h('button.sync-icon', { type: 'button', 'aria-label': 'Sharing status', onclick: () => openShareSheet(tournamentId) });
   const paint = () => {
-    const st = syncStatus(gameId);
+    const st = syncStatus(tournamentId);
     const state = st ? st.state : 'uploading';
     el.textContent = state === 'ok' ? '☁✓' : state === 'uploading' ? '☁↻' : '☁⚠';
     el.className = `sync-icon ${state}`;
     el.title = statusText(st, { hostUid: true }) || 'Shared';
   };
   paint();
-  const onSync = (e) => { if (e.detail?.gameId === gameId) { if (!el.isConnected) window.removeEventListener('lax:sync', onSync); else paint(); } };
+  const onSync = (e) => { if (e.detail?.tournamentId === tournamentId) { if (!el.isConnected) window.removeEventListener('lax:sync', onSync); else paint(); } };
   window.addEventListener('lax:sync', onSync);
   return el;
 }

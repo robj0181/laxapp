@@ -20,6 +20,8 @@ import {
   slotPickerSheet, playerPickerSheet, owedSheet,
 } from './common.js';
 import { uuid } from '../ids.js';
+import { openShareSheet } from './sharing.js';
+import { syncConfigured } from '../share.js';
 
 const TABS = [
   { id: 'games', label: 'Games' },
@@ -38,11 +40,14 @@ export async function render({ params }) {
     return h('div.card.empty', 'This season or tournament no longer exists.');
   }
   const { tournament } = data;
-  const tab = TABS.some((t) => t.id === tabParam) ? tabParam : (data.games.length ? 'lineups' : 'games');
+  const tab = TABS.some((t) => t.id === tabParam) ? tabParam : 'games'; // always open on Games
   setHeader({
     title: tournament.name || (isSeason(tournament) ? 'Season' : 'Tournament'),
     back: '#/tournaments',
-    actions: [h('a.icon-btn', { href: `#/report/t/${tournament.id}`, 'aria-label': `${isSeason(tournament) ? 'Season' : 'Tournament'} report` }, 'Report')],
+    actions: [
+      syncConfigured() ? h('button.btn.share-btn', { type: 'button', onclick: () => openShareSheet(tournament.id) }, 'Share') : null,
+      h('a.icon-btn', { href: `#/report/t/${tournament.id}`, 'aria-label': `${isSeason(tournament) ? 'Season' : 'Tournament'} report` }, 'Report'),
+    ],
   });
   data.lookup = makeRosterLookup(data);
   data.columns = tournamentColumns(tournament, data.games);
@@ -66,14 +71,10 @@ export async function render({ params }) {
 }
 
 // ================================================================= Games
+// Always in date order. Each tile: opponent, date and time, field, status,
+// and the next step: Start game (not started), Enter game (in progress) or
+// Summary (final). Tap the tile itself for Game setup.
 function gamesTab({ tournament, games }) {
-  const move = async (i, d) => {
-    const ids = [...tournament.gameIds];
-    [ids[i], ids[i + d]] = [ids[i + d], ids[i]];
-    tournament.gameIds = ids;
-    await saveTournament(tournament);
-    refresh();
-  };
   const add = async () => {
     const r = await editGameSheet(tournament, null);
     if (r?.action === 'save') { await addGame(tournament, r.game); toast('Game added.'); refresh(); }
@@ -86,19 +87,23 @@ function gamesTab({ tournament, games }) {
       if (await confirmDeleteGame(label, await gameHasEvents(game.id))) { await deleteGame(tournament, game.id); toast('Game deleted.'); refresh(); }
     }
   };
+  const statusWord = { planned: null, live: 'In progress', final: 'Final' };
+  const action = (g) => (g.status === 'final'
+    ? h('a.btn.tile-btn', { href: `#/summary/${g.id}` }, 'Summary')
+    : g.status === 'live'
+      ? h('a.btn.primary.tile-btn', { href: `#/live/${g.id}` }, 'Enter game')
+      : h('a.btn.primary.tile-btn', { href: `#/live/${g.id}` }, 'Start game'));
   return h('div',
     games.length
-      ? h('div.list', games.map((g, i) => h('div.list-item.game-row',
+      ? h('div.list', games.map((g, i) => h('div.list-item.game-row', { class: g.status === 'live' ? 'is-live' : '' },
         h('a.grow.game-link', { href: g.status === 'final' ? `#/summary/${g.id}` : `#/g/${g.id}` },
           h('div.pname', gameLabel(g, i)),
-          h('div.psub', [gameTime(g.startTime), g.field, `${mmss(g.periodLengthSec)} ${periodWord(tournament) === 'half' ? 'halves' : 'periods'}`, g.status !== 'planned' ? g.status : null].filter(Boolean).join(' · '))),
-        h('div.reorder',
-          h('button.icon-btn', { type: 'button', 'aria-label': 'Move up', disabled: i === 0, onclick: () => move(i, -1) }, '▲'),
-          h('button.icon-btn', { type: 'button', 'aria-label': 'Move down', disabled: i === games.length - 1, onclick: () => move(i, 1) }, '▼')),
+          h('div.psub', [gameTime(g.startTime) || 'No date yet', g.field, statusWord[g.status]].filter(Boolean).join(' · '))),
+        action(g),
         h('button.icon-btn', { type: 'button', 'aria-label': `Edit ${gameLabel(g, i)}`, onclick: () => edit(g, i) }, '✎'))))
-      : h('div.card.empty', h('p', isSeason(tournament) ? 'Add the season’s games: opponent, date and time, and field. They’re kept in date order; you can reorder them.' : 'Add every game in the tournament: opponent, start time and field. You can reorder them later.')),
+      : h('div.card.empty', h('p', `Add the ${isSeason(tournament) ? 'season' : 'tournament'}’s games: opponent, date and time, and field. They’re listed by date.`)),
     h('button.btn.primary.block', { type: 'button', style: { marginTop: '12px' }, onclick: add }, '+ Add game'),
-    games.length ? h('p.small.muted', 'Tap a game to check its availability, positions, goalies and starting lineups.') : null,
+    games.length ? h('p.small.muted', 'Games are listed by date. Tap a game for its availability, positions, goalies, coach roles and starting lineups.') : null,
   );
 }
 
