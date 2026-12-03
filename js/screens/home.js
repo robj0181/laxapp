@@ -1,6 +1,6 @@
 // Home: team header and the way into every other screen.
 import { h, setHeader } from '../ui.js';
-import { getPlayers } from '../data.js';
+import { getPlayers, getTournaments } from '../data.js';
 import { getMeta } from '../db.js';
 import { formatDateTime } from '../format.js';
 import { appState } from '../app.js';
@@ -15,7 +15,7 @@ export async function render({ team }) {
     actions: [h('a.icon-btn', { href: '#/settings', 'aria-label': 'Settings' }, '⚙︎')],
   });
 
-  const [players, lastBackupAt] = await Promise.all([getPlayers(), getMeta('lastBackupAt')]);
+  const [players, lastBackupAt, tournaments] = await Promise.all([getPlayers(), getMeta('lastBackupAt'), getTournaments()]);
   const banners = [];
 
   if (!isStandalone() && /iPhone|iPad/.test(navigator.userAgent)) {
@@ -30,11 +30,16 @@ export async function render({ team }) {
       h('a.btn', { href: '#/settings' }, 'Back up')));
   }
 
+  const latest = tournaments[0];
   return h('div',
     banners,
+    latest ? h('a.card.latest', { href: `#/t/${latest.id}` },
+      h('div.small.muted', 'Latest tournament'),
+      h('strong', latest.name || 'Untitled'),
+      h('div.small.muted', `${(latest.gameIds || []).length} games · open lineups →`)) : null,
     h('div.nav-grid',
       h('a.nav-tile', { href: '#/roster' }, h('strong', 'Roster'), h('span', `${players.length} player${players.length === 1 ? '' : 's'}`)),
-      h('div.nav-tile.soon', { 'aria-disabled': 'true' }, h('strong', 'Tournaments'), h('span', 'Coming in step 2')),
+      h('a.nav-tile', { href: '#/tournaments' }, h('strong', 'Tournaments'), h('span', tournaments.length ? `${tournaments.length} set up` : 'Plan games and lineups')),
       h('div.nav-tile.soon', { 'aria-disabled': 'true' }, h('strong', 'Reports'), h('span', 'Coming in step 6')),
       h('a.nav-tile', { href: '#/settings' }, h('strong', 'Settings'), h('span', `Last backup: ${formatDateTime(lastBackupAt)}`)),
     ),

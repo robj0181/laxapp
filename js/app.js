@@ -8,13 +8,19 @@ import { h, clear, toast } from './ui.js';
 import * as home from './screens/home.js';
 import * as settings from './screens/settings.js';
 import * as roster from './screens/roster.js';
+import * as tournaments from './screens/tournaments.js';
+import * as tournament from './screens/tournament.js';
+import * as game from './screens/game.js';
 
-export const APP_VERSION = '0.1.2';
+export const APP_VERSION = '0.2.0';
 
 const ROUTES = {
   '': home,
   settings,
   roster,
+  tournaments,
+  t: tournament,
+  g: game,
 };
 
 export const appState = {

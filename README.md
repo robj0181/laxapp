@@ -2,12 +2,20 @@
 
 Offline-first web app (PWA) for running substitutions and playing time at lacrosse tournaments. Stage 1: single phone.
 
-**This build: steps 0–1 of the Stage 1 plan**
-- Foundation: IndexedDB storage, append-only game event log (not used by any screen yet), service worker for offline use, JSON backup and import.
-- Settings: team name, logo, colors, dark and high-contrast modes, coaches, format presets (Sixes/Field), playing-time flag settings, rotation window, key-play buttons, backup and restore.
-- Roster: add, edit and delete players; a default position for each format; goalie-capable flag; bulk import from a pasted list or a CSV file.
+**Built so far (Stage 1, steps 0–2)**
+- Foundation: IndexedDB storage, append-only game event log, offline service worker, JSON backup and import.
+- Settings and Roster: team, colors, coaches, format presets, playing-time settings, key-play buttons; players with first/last name, nickname, jersey and a default position per format (Goalie included).
+- Tournaments: games (add, edit, reorder), tournament availability, owed time, format settings, a lineup grid for every period of every game, per-game positions, start counts with outliers, Auto-plan, and Blue/Gold-style lines (attack, defense and midfield units set once per tournament).
+- Game setup: availability, positions for that game, goalies, starting lineup by named slot (3-2 / 2-3 or field), Suggest lineup, Copy from last game, Apply lines, templates.
 
-Next: step 2 (tournament setup and lineup grid).
+Positions are defaults only: any player can be put in any slot, or in goal, for a game.
+
+Next: step 3 (live Game screen).
+
+## Tests
+
+- `node --test tests/lineup.test.mjs`: lineup and Auto-plan logic.
+- `python3 tests/smoke.py .` and `python3 tests/step2.py .`: browser tests (need Playwright with Chromium).
 
 ## Putting it on GitHub Pages (from Windows)
 

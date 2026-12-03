@@ -94,7 +94,10 @@ export function confirmSheet(title, message, { ok = 'OK', danger = false } = {})
 
 // ---- Form bits ----
 export function field(label, input, hint) {
-  return h('label.field', h('span.field-label', label), input, hint ? h('span.hint', hint) : null);
+  // Only real form controls get a <label>; wrapping buttons (segmented
+  // controls) in a label makes taps get re-sent to the first button.
+  const isControl = input instanceof HTMLInputElement || input instanceof HTMLSelectElement || input instanceof HTMLTextAreaElement;
+  return h(isControl ? 'label.field' : 'div.field', h('span.field-label', label), input, hint ? h('span.hint', hint) : null);
 }
 
 /** Segmented buttons. options: [{value, label}] */
