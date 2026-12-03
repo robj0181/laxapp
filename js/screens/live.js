@@ -56,7 +56,8 @@ export async function render({ params }) {
     lastBuild: 0,
     lastTouch: 0,
     structKey: '',
-    shotHidden: readPref('shotHidden', false),
+    // Shown at the start of every game; Hide applies to this game only.
+    shotHidden: readPref(`shotHidden:${game.id}`, false),
     keyPlaysHidden: readPref('keyPlaysHidden', false),
   };
   setHeader({
@@ -1059,7 +1060,7 @@ async function menu() {
     h('button.btn.block', { type: 'button', onclick: () => close('log') }, 'Event log (edit or delete subs, goals, plays)'),
     h('button.btn.block', { type: 'button', onclick: () => close('plays') }, c.keyPlaysHidden ? 'Show key-play buttons' : 'Hide key-play buttons'),
     s.clock.phase === 'live' ? h('button.btn.block', { type: 'button', onclick: () => close('end') }, `End ${periodLabel(s.clock.period)} now`) : null,
-    c.fs.shotClockOn ? h('button.btn.block', { type: 'button', onclick: () => close('shot') }, c.shotHidden ? 'Show shot clock' : 'Hide shot clock') : null,
+    c.fs.shotClockOn ? h('button.btn.block', { type: 'button', onclick: () => close('shot') }, c.shotHidden ? 'Show shot clock' : 'Hide shot clock (this game)') : null,
     h('a.btn.block', { href: `#/g/${c.game.id}` }, 'Game setup (plan next period)'),
     s.clock.phase !== 'pre' ? h('button.btn.danger.block', { type: 'button', onclick: () => close('reset') }, 'Reset game…') : null,
     h('p.small.muted', c.wakeLockOk === false ? 'This phone didn’t allow keeping the screen awake; set Auto-Lock to Never in iPhone Settings during games.' : 'The screen stays awake on this page.'),
@@ -1072,7 +1073,7 @@ async function menu() {
   if (r === 'log') eventLog();
   if (r === 'reset') resetThisGame();
   if (r === 'plays') { c.keyPlaysHidden = !c.keyPlaysHidden; writePref('keyPlaysHidden', c.keyPlaysHidden); build(); }
-  if (r === 'shot') { c.shotHidden = !c.shotHidden; writePref('shotHidden', c.shotHidden); build(); }
+  if (r === 'shot') { c.shotHidden = !c.shotHidden; writePref(`shotHidden:${c.game.id}`, c.shotHidden); build(); }
   if (r === 'end' && await confirmSheet(`End ${periodLabel(s.clock.period)}?`, 'Use this if the horn went before the app’s clock reached 0:00. The clock is set to 0:00 and every shift closes.', { ok: 'End period' })) {
     await endPeriod(compute(), true);
   }

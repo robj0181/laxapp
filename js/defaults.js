@@ -8,7 +8,7 @@ export const FORMATS = {
     periodLengthSec: 17 * 60,
     periodName: 'Half',
     clockMode: 'running',
-    shotClockOn: true,          // panel available, hidden by default on the Game screen
+    shotClockOn: true,          // shown on the Game screen by default (Dec 3)
     shotClockSec: 30,
     restartLabel: 'Faceoff',
     positions: ['A', 'D', 'G'], // + Flex per game
@@ -20,7 +20,7 @@ export const FORMATS = {
     periodLengthSec: 10 * 60,
     periodName: 'Quarter',
     clockMode: 'running',
-    shotClockOn: false,
+    shotClockOn: true,          // shown by default in both formats (Dec 3)
     shotClockSec: 60,
     restartLabel: 'Faceoff',    // or 'Draw' for girls' field
     positions: ['A', 'M', 'D', 'G'],
