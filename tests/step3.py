@@ -115,6 +115,11 @@ with sync_playwright() as p:
     # Next up after 6:00
     page.clock.run_for(170_000); page.wait_for_timeout(300)
     check(page.locator('.ftile.overdue').count() >= 1, 'shift over 6:00 pulses red')
+    over = page.locator('.ftile .ft-total.over').count()
+    check(over >= 1, f'players well over their share show their total in bold ({over})')
+    check(page.evaluate("getComputedStyle(document.querySelector('.ft-total.over')).fontWeight") in ('900', 'bold'), 'bold weight applied')
+    rb = page.evaluate("[...document.querySelectorAll('.bench-grid, .recent')].map(e => e.className)")
+    check(rb == ['bench-grid', 'recent'] or len(rb) == 1, f'Recent comes after the bench ({rb})')
     chips = page.locator('.nu-chip').count()
     check(chips >= 1, f'Next up suggests pairs ({chips})')
     check(page.locator('.btile .bt-badge.red, .btile .bt-badge.amber').count() >= 1, 'bench players behind are flagged after 5:00')

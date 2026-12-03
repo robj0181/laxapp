@@ -286,10 +286,10 @@ function liveView(s) {
     lines.length ? h('div.line-btns', lines.flatMap((line) => lineGroups(c.tournament.format).map((g) => h('button.line-btn', {
       type: 'button', onclick: () => queueLine(line, g, s),
     }, h('span.line-dot', { style: { background: line.color } }), `${line.name} ${g.label}`)))) : null,
-    recentList(),
     h('h3.section-title', `Bench · ${bench.length}`),
     h('div.bench-grid', bench.map((id) => benchTile(id, queuedIds))),
     outPlayers.length ? h('p.small.muted', `Out: ${outPlayers.map((p) => `${jersey(p)} ${displayName(p)}`).join(', ')}. Long-press a player to mark them out or back in.`) : h('p.small.muted', 'Long-press a player to mark them out (injured) or back in.'),
+    recentList(),
     h('div.bottom-spacer'),
     bottomBar(),
   );
@@ -340,6 +340,7 @@ function fieldTile(slot, id, queuedIds) {
     timer.className = `ft-timer ${col}`;
     el.classList.toggle('overdue', col === 'red');
     total.textContent = slot === 'G' ? `${mmss(pt.goalieNow)} in goal` : `${mmss(pt.fieldNow)} total`;
+    total.classList.toggle('over', pt.flag === 'ahead'); // well over their fair share
     ahead.textContent = pt.flag === 'ahead' ? ` +${mmss(-pt.deficit)}` : pt.flag === 'amber' || pt.flag === 'red' ? ` −${mmss(pt.deficit)}` : '';
     ahead.className = `ft-ahead ${pt.flag || ''}`;
   });
@@ -369,6 +370,7 @@ function benchTile(id, queuedIds) {
     if (!pt) return;
     rest.textContent = pt.restLen == null ? 'Not in yet' : `Rest ${mmss(pt.restLen)}`;
     total.textContent = `${mmss(pt.fieldNow)} total${pt.goalieNow ? ` · ${mmss(pt.goalieNow)} G` : ''}`;
+    total.classList.toggle('over', pt.flag === 'ahead'); // well over their fair share
     badge.textContent = pt.flag === 'red' || pt.flag === 'amber' ? `−${mmss(pt.deficit)}` : pt.flag === 'ahead' ? `+${mmss(-pt.deficit)}` : '';
     badge.className = `bt-badge ${pt.flag || ''}`;
     el.classList.toggle('flag-red', pt.flag === 'red');

@@ -490,3 +490,10 @@ td.amber { color: var(--warn); font-weight: 700; }
 /* Recent events */
 .recent .list-item { min-height: 52px; font-size: 15px; }
 .recent-item .log-time { min-width: 64px; }
+
+/* Players well over their fair share (Ahead flag): total time in bold */
+.ft-total.over, .bt-total.over { font-weight: 900; color: var(--text); }
+.ftile .ft-total.over { color: #111; }
+.ft-ahead.ahead { font-weight: 900; color: #374151; }
+.bt-badge.ahead { font-weight: 900; color: var(--text); }
+.recent { margin-top: 6px; }
