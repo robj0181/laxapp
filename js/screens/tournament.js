@@ -6,7 +6,7 @@ import {
   saveLineup, saveLineups, emptyLineup, displayName, fullName, periodShort, setRosterEntry, getTeam,
 } from '../data.js';
 import {
-  makeRosterLookup, tournamentColumns, countStarts, startOutliers, slotsFor, switchFormation,
+  makeRosterLookup, tournamentColumns, countStarts, startOutliers, slotsFor,
   slotFits, assignPlayer, planLineups, planWithLines, lineGroups, LINE_COLORS, nextPosition,
   defaultPosition,
 } from '../lineup.js';
@@ -129,18 +129,7 @@ function lineupsTab(data) {
             h('a', { href: `#/g/${g.id}` }, `G${i + 1}`), g.opponent ? h('span.opp', g.opponent) : null))),
         h('tr', columns.map((c) => {
           const l = lineups[c.key];
-          return h('th.col-head', { class: c.period === 1 ? 'first' : '' },
-            periodShort(tournament, c.period),
-            tournament.format === 'sixes'
-              ? h('button.formation', {
-                type: 'button', 'aria-label': `Formation for G${gameIndex.get(c.gameId) + 1} ${periodShort(tournament, c.period)}`,
-                onclick: async () => {
-                  const cur = l || emptyLineup(tournament, c.gameId, c.period);
-                  await saveLineup(switchFormation(cur, cur.formation === '3-2' ? '2-3' : '3-2'));
-                  refresh();
-                },
-              }, (l && l.formation) || '3-2')
-              : null);
+          return h('th.col-head', { class: c.period === 1 ? 'first' : '' }, periodShort(tournament, c.period));
         })),
         h('tr.goalie-row',
           h('th.sticky', 'Goalie'),
@@ -332,7 +321,6 @@ function linesTab({ tournament, players }) {
         return h('span.unit-chip', { class: p ? '' : 'empty' }, h('b', s), ' ', p ? `${jersey(p)} ${displayName(p)}` : '—');
       })))))),
     h('button.btn.primary.block', { type: 'button', style: { marginTop: '12px' }, onclick: addLine }, '+ Add line'),
-    tournament.format === 'sixes' ? h('p.small.muted', 'CA is used when a lineup is in 3-2 and CD when it’s in 2-3, so each unit can hold both.') : null,
   );
 }
 

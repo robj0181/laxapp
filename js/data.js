@@ -4,7 +4,7 @@ import * as db from './db.js';
 import { uuid, shortCode } from './ids.js';
 import { getDeviceId } from './events.js';
 import { withTeamDefaults, FORMATS } from './defaults.js';
-import { entryId, lineupId, defaultFormation } from './lineup.js';
+import { entryId, lineupId, defaultFormation, normalizeLineup } from './lineup.js';
 
 export async function saveRecord(store, record) {
   const now = Date.now();
@@ -99,7 +99,8 @@ export async function loadTournament(id) {
   games.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
   const gameIds = new Set(games.map((g) => g.id));
   const entries = allEntries.filter((e) => gameIds.has(e.gameId));
-  const lineups = Object.fromEntries(allLineups.filter((l) => gameIds.has(l.gameId)).map((l) => [l.id, l]));
+  const lineups = Object.fromEntries(allLineups.filter((l) => gameIds.has(l.gameId))
+    .map((l) => normalizeLineup(l, tournament.format)).map((l) => [l.id, l]));
   return { tournament, games, players, entries, lineups, team };
 }
 

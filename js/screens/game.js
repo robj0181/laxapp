@@ -8,8 +8,8 @@ import {
 } from '../data.js';
 import { get } from '../db.js';
 import {
-  makeRosterLookup, slotsFor, slotGroup, switchFormation, slotFits, assignPlayer, removePlayer, planLineups,
-  tournamentColumns, nextPosition, defaultPosition, balanceLabel, lineGroups, applyLineUnit, countStarts,
+  makeRosterLookup, slotsFor, slotGroup, slotFits, assignPlayer, removePlayer, planLineups,
+  tournamentColumns, nextPosition, normalizeLineup, defaultPosition, balanceLabel, lineGroups, applyLineUnit, countStarts,
 } from '../lineup.js';
 import { mmss, gameTime } from '../format.js';
 import { refresh, go } from '../app.js';
@@ -87,10 +87,13 @@ export async function render({ params }) {
     const prevGame = games[gi - 1];
     const src = lineups[`${prevGame.id}:${period}`];
     if (!src) { toast(`${gameLabel(prevGame, gi - 1)} has no ${periodShort(tournament, period)} lineup.`); return; }
-    const l = { ...emptyLineup(tournament, game.id, period), formation: src.formation, slots: {} };
+    const l = emptyLineup(tournament, game.id, period);
     let dropped = 0;
     if (src.goalieId) { if (isAvail(src.goalieId)) l.goalieId = src.goalieId; else dropped++; }
-    for (const [s, pid] of Object.entries(src.slots || {})) { if (isAvail(pid)) l.slots[s] = pid; else dropped++; }
+    for (const [s, pid] of Object.entries(normalizeLineup(src, tournament.format).slots || {})) {
+      if (!slots.includes(s)) continue;
+      if (isAvail(pid)) l.slots[s] = pid; else dropped++;
+    }
     await saveAndRefresh(l, dropped ? `Copied. ${dropped} player${dropped === 1 ? ' isn’t' : 's aren’t'} available, so those spots are open.` : 'Copied from the last game.');
   };
 
@@ -129,10 +132,13 @@ export async function render({ params }) {
     if (!r) return;
     if (r.apply) {
       const t = r.apply;
-      const l = { ...emptyLineup(tournament, game.id, period), formation: t.formation, slots: {} };
+      const l = emptyLineup(tournament, game.id, period);
       let dropped = 0;
       if (t.goalieId) { if (byId.has(t.goalieId) && isAvail(t.goalieId)) l.goalieId = t.goalieId; else dropped++; }
-      for (const [s, pid] of Object.entries(t.slots || {})) { if (byId.has(pid) && isAvail(pid)) l.slots[s] = pid; else dropped++; }
+      for (const [s, pid] of Object.entries(normalizeLineup(t, tournament.format).slots || {})) {
+        if (!slots.includes(s)) continue;
+        if (byId.has(pid) && isAvail(pid)) l.slots[s] = pid; else dropped++;
+      }
       await saveAndRefresh(l, dropped ? `“${t.name}” applied; ${dropped} spot${dropped === 1 ? '' : 's'} open.` : `“${t.name}” applied.`);
     } else if (r.remove) {
       if (await confirmSheet('Delete template?', `Delete “${r.remove.name}”?`, { ok: 'Delete', danger: true })) { await deleteRecord('templates', r.remove.id); toast('Template deleted.'); }
@@ -211,10 +217,7 @@ export async function render({ params }) {
     }), period, (v) => { selectedPeriod.set(game.id, v); refresh(); }, { name: 'Period' }),
     h('div.card.stack', { style: { marginTop: '10px' } },
       h('div.row.between',
-        tournament.format === 'sixes'
-          ? segmented([{ value: '3-2', label: '3-2' }, { value: '2-3', label: '2-3' }], lineup.formation,
-            (v) => saveAndRefresh(switchFormation(lineup, v)), { name: 'Formation' })
-          : h('span.chip', 'Field'),
+        h('span.chip', tournament.format === 'sixes' ? 'Sixes: 3 attack, 2 defense' : 'Field'),
         h('span.chip', { title: 'Position balance on the field' }, balanceLabel(lineup, game.id, lookup, tournament.format))),
       h('div.pitch',
         rows.map((r) => h('div.pitch-row', r.map(tile))),

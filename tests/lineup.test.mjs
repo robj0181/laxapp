@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  slotsFor, switchFormation, slotFits, makeRosterLookup, tournamentColumns,
+  slotsFor, normalizeLineup, slotFits, makeRosterLookup, tournamentColumns,
   planLineups, countStarts, startOutliers, nextPosition, balanceLabel,
 } from '../js/lineup.js';
 
@@ -23,18 +23,17 @@ const games = ['G1', 'G2', 'G3', 'G4'].map((id) => ({ id }));
 
 test('slots: spec formations and field set', () => {
   assert.deepEqual(slotsFor('sixes', '3-2', 6), ['LA', 'CA', 'RA', 'LD', 'RD']);
-  assert.deepEqual(slotsFor('sixes', '2-3', 6), ['LA', 'RA', 'LD', 'CD', 'RD']);
+  assert.deepEqual(slotsFor('sixes', '2-3', 6), ['LA', 'CA', 'RA', 'LD', 'RD'], 'sixes is always 3 attack + 2 defense');
   assert.deepEqual(slotsFor('field', 'field', 10), ['LA', 'CA', 'RA', 'LM', 'CM', 'RM', 'LD', 'CD', 'RD']);
   assert.equal(slotsFor('field', 'field', 8).length, 7);
   assert.ok(!slotsFor('field', 'field', 8).includes('CM'));
   assert.deepEqual(slotsFor('sixes', '3-2', 7), ['LA', 'CA', 'RA', 'LD', 'RD', 'F1']);
 });
 
-test('formation switch turns CA into CD and back', () => {
-  const l = { formation: '3-2', slots: { LA: 1, CA: 2, RA: 3, LD: 4, RD: 5 } };
-  const s = switchFormation(l, '2-3');
-  assert.deepEqual(s.slots, { LA: 1, CD: 2, RA: 3, LD: 4, RD: 5 });
-  assert.deepEqual(switchFormation(s, '3-2').slots, l.slots);
+test('old 2-3 lineups are converted to 3-2', () => {
+  const l = { formation: '2-3', slots: { LA: 1, RA: 3, LD: 4, CD: 2, RD: 5 } };
+  assert.deepEqual(normalizeLineup(l, 'sixes'), { formation: '3-2', slots: { LA: 1, RA: 3, LD: 4, CA: 2, RD: 5 } });
+  assert.equal(normalizeLineup(l, 'field'), l);
 });
 
 test('positions are defaults only; fit is advisory', () => {
@@ -96,12 +95,11 @@ test('auto-plan fill mode keeps the coach’s picks', () => {
   const t = sixes();
   const lookup = makeRosterLookup({ tournament: t, players, entries: [] });
   const columns = tournamentColumns(t, games);
-  const lineups = { 'G1:1': { id: 'G1:1', gameId: 'G1', period: 1, goalieId: 'g2', formation: '2-3', slots: { CD: 'a1' } } };
+  const lineups = { 'G1:1': { id: 'G1:1', gameId: 'G1', period: 1, goalieId: 'g2', formation: '3-2', slots: { LD: 'a1' } } };
   const plan = planLineups({ columns, lineups, players, lookup, tournament: t, targets: new Set(['G1:1']), mode: 'fill' });
   const l = plan['G1:1'];
   assert.equal(l.goalieId, 'g2');
-  assert.equal(l.slots.CD, 'a1');
-  assert.equal(l.formation, '2-3');
+  assert.equal(l.slots.LD, 'a1');
   assert.equal(Object.keys(l.slots).length, 5);
 });
 
@@ -159,20 +157,19 @@ test('assign: bench to open slot, swap within lineup, displace to bench', () => 
 });
 
 import { applyLineUnit, lineGroups } from '../js/lineup.js';
-test('lines: apply attack + defense units, formation-aware, skip absent', () => {
-  const blue = { id: 'b', name: 'Blue', units: { A: { LA: 'a1', CA: 'a2', RA: 'a3' }, D: { LD: 'd1', CD: 'd2', RD: 'd3' } } };
-  const gold = { id: 'g', name: 'Gold', units: { A: { LA: 'a4', CA: 'a5', RA: 'x1' }, D: { LD: 'd4', CD: 'd5', RD: 'd3' } } };
+test('lines: apply attack + defense units, skip absent', () => {
+  const blue = { id: 'b', name: 'Blue', units: { A: { LA: 'a1', CA: 'a2', RA: 'a3' }, D: { LD: 'd1', RD: 'd2' } } };
+  const gold = { id: 'g', name: 'Gold', units: { A: { LA: 'a4', CA: 'a5', RA: 'x1' }, D: { LD: 'd4', RD: 'd3' } } };
   const avail = (id) => id !== 'x1';
+  const slots = slotsFor('sixes', '3-2', 6);
   let l = { goalieId: 'g1', formation: '3-2', slots: {} };
-  l = applyLineUnit(l, blue, 'A', { slots: slotsFor('sixes', '3-2', 6), isAvailable: avail }).lineup;
-  l = applyLineUnit(l, gold, 'D', { slots: slotsFor('sixes', '3-2', 6), isAvailable: avail }).lineup;
-  assert.deepEqual(l.slots, { LA: 'a1', CA: 'a2', RA: 'a3', LD: 'd4', RD: 'd3' }); // CD unused in 3-2
-  let m = { goalieId: 'g1', formation: '2-3', slots: {} };
-  const r = applyLineUnit(m, gold, 'A', { slots: slotsFor('sixes', '2-3', 6), isAvailable: avail });
-  assert.deepEqual(r.lineup.slots, { LA: 'a4' });
+  l = applyLineUnit(l, blue, 'A', { slots, isAvailable: avail }).lineup;
+  l = applyLineUnit(l, gold, 'D', { slots, isAvailable: avail }).lineup;
+  assert.deepEqual(l.slots, { LA: 'a1', CA: 'a2', RA: 'a3', LD: 'd4', RD: 'd3' });
+  const r = applyLineUnit({ goalieId: 'g1', formation: '3-2', slots: {} }, gold, 'A', { slots, isAvailable: avail });
+  assert.deepEqual(r.lineup.slots, { LA: 'a4', CA: 'a5' });
   assert.deepEqual(r.skipped, ['x1']);
-  m = applyLineUnit(r.lineup, blue, 'D', { slots: slotsFor('sixes', '2-3', 6), isAvailable: avail }).lineup;
-  assert.deepEqual(m.slots, { LA: 'a4', LD: 'd1', CD: 'd2', RD: 'd3' });
+  assert.deepEqual(lineGroups('sixes').map((g) => g.slots), [['LA', 'CA', 'RA'], ['LD', 'RD']]);
   assert.equal(lineGroups('field').length, 3);
 });
 

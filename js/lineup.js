@@ -12,7 +12,7 @@ import { SIXES_FORMATIONS, FIELD_SLOTS, SLOT_GROUP } from './defaults.js';
  */
 export function slotsFor(format, formation, playersOnField) {
   const n = Math.max(1, (playersOnField || (format === 'sixes' ? 6 : 10)) - 1);
-  const base = format === 'sixes' ? [...(SIXES_FORMATIONS[formation] || SIXES_FORMATIONS['3-2'])] : [...FIELD_SLOTS];
+  const base = format === 'sixes' ? [...SIXES_FORMATIONS['3-2']] : [...FIELD_SLOTS];
   const trim = format === 'sixes' ? ['CA', 'CD', 'LA', 'RD', 'RA', 'LD'] : ['CM', 'CA', 'CD', 'LM', 'RM', 'LA', 'RD', 'RA', 'LD'];
   while (base.length > n && trim.length) {
     const i = base.indexOf(trim.shift());
@@ -32,14 +32,15 @@ export function defaultFormation(format) {
   return format === 'sixes' ? '3-2' : 'field';
 }
 
-/** Switching formation turns CA into CD (or back) and leaves everyone else in place. */
-export function switchFormation(lineup, to) {
+/**
+ * Bring a lineup saved by an earlier build up to date: sixes is always 3-2
+ * now, so an old 2-3 lineup's CD player moves to CA if it's open.
+ */
+export function normalizeLineup(lineup, format) {
+  if (format !== 'sixes' || !lineup || lineup.formation === '3-2') return lineup;
   const slots = { ...(lineup.slots || {}) };
-  if (lineup.formation === '3-2' && to === '2-3' && slots.CA) { slots.CD = slots.CA; delete slots.CA; }
-  if (lineup.formation === '2-3' && to === '3-2' && slots.CD) { slots.CA = slots.CD; delete slots.CD; }
-  if (to === '2-3') delete slots.CA;
-  if (to === '3-2') delete slots.CD;
-  return { ...lineup, formation: to, slots };
+  if (slots.CD) { if (!slots.CA) slots.CA = slots.CD; delete slots.CD; }
+  return { ...lineup, formation: '3-2', slots };
 }
 
 /** Does a player's game position suit a slot? Flex fits any field slot. Never enforced. */
@@ -334,13 +335,12 @@ export function removePlayer(lineup, playerId) {
 
 // ---------------------------------------------------------------- Lines
 // Lines (e.g. "Blue", "Gold") are set once per tournament, one unit per
-// position group. A unit lists players by slot across both sixes formations:
-// the attack unit has LA/CA/RA and the defense unit LD/CD/RD; CA is used in
-// 3-2 and CD in 2-3. Field adds a midfield unit LM/CM/RM.
+// position group: in sixes an attack unit (LA/CA/RA) and a defense unit
+// (LD/RD); field adds a midfield unit (LM/CM/RM) and a center defender (CD).
 
 export function lineGroups(format) {
   return format === 'sixes'
-    ? [{ group: 'A', label: 'Attack', slots: ['LA', 'CA', 'RA'] }, { group: 'D', label: 'Defense', slots: ['LD', 'CD', 'RD'] }]
+    ? [{ group: 'A', label: 'Attack', slots: ['LA', 'CA', 'RA'] }, { group: 'D', label: 'Defense', slots: ['LD', 'RD'] }]
     : [{ group: 'A', label: 'Attack', slots: ['LA', 'CA', 'RA'] }, { group: 'M', label: 'Midfield', slots: ['LM', 'CM', 'RM'] }, { group: 'D', label: 'Defense', slots: ['LD', 'CD', 'RD'] }];
 }
 

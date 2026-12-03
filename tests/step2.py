@@ -107,9 +107,7 @@ with sync_playwright() as p:
     open_btn.click(); page.wait_for_timeout(400)
     check(page.locator('tr:has-text("Fay") button.cell .warn-dot').count() >= 1, 'defender in attack slot shows ⚠ (allowed)')
 
-    # Formation toggle on first column
-    page.click('button.formation >> nth=0'); page.wait_for_timeout(400)
-    check(page.locator('button.formation').first.inner_text() == '2-3', 'formation switched to 2-3')
+    check(page.locator('button.formation').count() == 0, 'no formation toggle (sixes is always 3-2)')
 
     # Positions mode: change Dee to Defense in G1
     page.click('.seg >> text=Positions'); page.wait_for_timeout(300)
@@ -124,15 +122,16 @@ with sync_playwright() as p:
     page.goto(URL + f'#/t/{tid}/lines'); page.wait_for_selector('text=+ Add line')
     def make_line(name, attack, defense):
         page.click('text=+ Add line'); page.wait_for_timeout(200)
-        for slot, who in list(zip(['LA', 'CA', 'RA'], attack)) + list(zip(['LD', 'CD', 'RD'], defense)):
+        for slot, who in list(zip(['LA', 'CA', 'RA'], attack)) + list(zip(['LD', 'RD'], defense)):
             page.click(f'.sheet .slotbtn:has(strong:text-is("{slot}"))'); page.wait_for_timeout(150)
             page.click(f'.sheet >> nth=1 >> .list-item:has-text("{who}")'); page.wait_for_timeout(150)
         page.fill('.sheet input[type=text]', name)
         page.click('.sheet >> text=Save'); page.wait_for_timeout(300)
-    make_line('Blue', ['Ava', 'Bea', 'Cal'], ['Fay', 'Gus', 'Hal'])
-    make_line('Gold', ['Dee', 'Eli', 'Ava'], ['Ivy', 'Jay', 'Fay'])
+    make_line('Blue', ['Ava', 'Bea', 'Cal'], ['Fay', 'Gus'])
+    make_line('Gold', ['Dee', 'Eli', 'Ava'], ['Ivy', 'Jay'])
     check(page.locator('.line-card').count() == 2, 'two lines created')
     check('Blue' in page.locator('.line-card').first.inner_text() and '#2 Ava' in page.locator('.line-card').first.inner_text(), 'Blue line shows players')
+    check(page.locator('.line-card >> nth=0 >> .unit-chip').count() == 5, 'sixes line = 3 attack + 2 defense')
 
     # Auto-plan using lines (re-plan)
     page.goto(URL + f'#/t/{tid}/lineups'); page.wait_for_selector('table.plan')
@@ -146,8 +145,8 @@ with sync_playwright() as p:
         const cols = x.tournament.gameIds.flatMap(g => [1,2].map(p => x.lineups[g+':'+p]));
         return cols.map(l => Object.fromEntries(Object.entries(l.slots).map(([s,id]) => [s, n[id]])));
     }}''')
-    check(lp[0].get('LA') == 'Ava' and lp[0].get('LD') == 'Fay', f'G1 H1 uses Blue: {lp[0]}')
-    check(lp[1].get('LA') == 'Dee' and lp[1].get('LD') == 'Ivy', f'G1 H2 uses Gold: {lp[1]}')
+    check(lp[0] == {'LA': 'Ava', 'CA': 'Bea', 'RA': 'Cal', 'LD': 'Fay', 'RD': 'Gus'}, f'G1 H1 uses Blue: {lp[0]}')
+    check(lp[1] == {'LA': 'Dee', 'CA': 'Eli', 'RA': 'Ava', 'LD': 'Ivy', 'RD': 'Jay'}, f'G1 H2 uses Gold: {lp[1]}')
     check(all(len(c) == 5 for c in lp), 'all columns full after line plan')
 
     # Game setup screen
@@ -167,16 +166,14 @@ with sync_playwright() as p:
     page.click('.sheet .list-item:has-text("Kai")') if page.locator('.sheet .list-item:has-text("Kai")').count() else None
     check(page.locator('.sheet .list-item:has-text("Kai")').count() == 0 if page.locator('.sheet').count() else True, 'out player not offered')
     page.click('.sheet .list-item >> nth=0'); page.wait_for_timeout(300)
-    # Formation segmented
-    page.click('.card .seg >> text=2-3'); page.wait_for_timeout(300)
-    check(page.locator('.slot-tile .slot-name:text-is("CD")').count() == 1, '2-3 shows CD')
+    check(page.locator('.slot-tile .slot-name:text-is("CD")').count() == 0 and page.locator('.card .seg:has-text("2-3")').count() == 0, 'no 2-3 option in game setup')
     # Apply lines: Gold attack + Blue defense
     page.click('text=Apply lines'); page.wait_for_timeout(200)
     page.click('.sheet .field:has-text("Attack") .seg >> text=Gold')
     page.click('.sheet .field:has-text("Defense") .seg >> text=Blue')
     page.click('.sheet button.btn.primary'); page.wait_for_timeout(400)
     names = page.locator('.slot-tile .slot-player').all_inner_texts()
-    check(names[:5] == ['Dee', 'Ava', 'Fay', 'Gus', 'Hal'], f'Gold attack + Blue defense applied in 2-3: {names}')
+    check(names[:5] == ['Dee', 'Eli', 'Ava', 'Fay', 'Gus'], f'Gold attack + Blue defense applied: {names}')
     # Templates: save then apply on H2
     page.click('text=Templates'); page.wait_for_timeout(200)
     page.click('.sheet >> text=as a template'); page.wait_for_timeout(200)

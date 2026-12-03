@@ -12,7 +12,7 @@ import * as tournaments from './screens/tournaments.js';
 import * as tournament from './screens/tournament.js';
 import * as game from './screens/game.js';
 
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.2.1';
 
 const ROUTES = {
   '': home,

@@ -29,10 +29,10 @@ export const FORMATS = {
 
 export const POSITION_NAMES = { A: 'Attack', M: 'Midfield', D: 'Defense', G: 'Goalie', F: 'Flex' };
 
-// Named slots. Sixes has two formations; field has one fixed set of nine.
+// Named slots. Sixes is always 3 attack + 2 defense + goalie (the spec's 2-3
+// option was removed Dec 3); field has one fixed set of nine.
 export const SIXES_FORMATIONS = {
   '3-2': ['LA', 'CA', 'RA', 'LD', 'RD'],
-  '2-3': ['LA', 'RA', 'LD', 'CD', 'RD'],
 };
 export const FIELD_SLOTS = ['LA', 'CA', 'RA', 'LM', 'CM', 'RM', 'LD', 'CD', 'RD'];
 export const SLOT_GROUP = { LA: 'A', CA: 'A', RA: 'A', LM: 'M', CM: 'M', RM: 'M', LD: 'D', CD: 'D', RD: 'D', G: 'G' };
