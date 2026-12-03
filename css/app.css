@@ -571,3 +571,6 @@ td.amber { color: var(--warn); font-weight: 700; }
 }
 
 .report-table th .th-sub { display: block; font-size: 10px; font-weight: 600; color: var(--muted); text-transform: none; letter-spacing: 0; max-width: 80px; overflow: hidden; text-overflow: ellipsis; }
+
+.team-stats .pcell { min-width: 150px; }
+.team-stats td { text-align: center; }

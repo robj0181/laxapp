@@ -68,3 +68,20 @@ test('alerts: meaningfully under and over across games', () => {
   assert.deepEqual(a.over.map((x) => [x.id, x.gap]), [['a', 500]]);
   assert.ok(!a.under.concat(a.over).some((x) => x.id === 'c' || x.id === 'g'), 'near par and goalies are not listed');
 });
+
+import { teamStatsByPeriod } from '../js/report.js';
+test('team stats by period: goals count as shots, faceoffs won-lost, untracked plays hidden', () => {
+  const ev = (type, period) => ({ kind: 'stat', type, period });
+  const t = teamStatsByPeriod({
+    events: [ev('goal', 1), ev('assist', 1), ev('shot', 1), ev('shot', 2), ev('oppGoal', 2), ev('foWon', 1), ev('foLost', 2), ev('foWon', 2), ev('gb', 2)],
+    periods: 2, periodLabels: ['H1', 'H2'], shownPlays: ['foWon', 'foLost', 'gb', 'shot'],
+  });
+  assert.deepEqual(t.columns.map((c) => c.label), ['Team', 'H1', 'H2', 'Total']);
+  const row = (label) => t.rows.find((r) => r.cells[0] === label).cells.slice(1);
+  assert.deepEqual(row('Goals'), ['1', '0', '1']);
+  assert.deepEqual(row('Opponent goals'), ['0', '1', '1']);
+  assert.deepEqual(row('Shots (incl. goals)'), ['2', '1', '3']);
+  assert.deepEqual(row('Faceoffs won-lost'), ['1-0', '1-1', '2-1']);
+  assert.deepEqual(row('Ground balls'), ['0', '1', '1']);
+  assert.ok(!t.rows.some((r) => r.cells[0] === 'Saves'), 'untracked, never-logged plays are hidden');
+});

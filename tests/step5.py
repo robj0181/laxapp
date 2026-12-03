@@ -106,6 +106,10 @@ with sync_playwright() as p:
     check(page.locator('.final-score').inner_text() == '1–0', 'final score')
     check(page.locator('.score-table tbody tr').first.inner_text().split() == ['US', '0', '1', '1'] or 'Us' in page.locator('.score-table').inner_text(), 'score by half')
     check(page.locator('.banner:has-text("Back up now")').count() == 1, 'backup prompt at game end')
+    ts = [r.split('\t') for r in page.locator('.team-stats tbody').inner_text().split('\n')]
+    ts = {row[0]: row[1:] for row in ts if row}
+    check([x.upper() for x in page.locator('.team-stats thead th').all_inner_texts()] == ['TEAM', 'H1', 'H2', 'TOTAL'], 'team stats by half: columns')
+    check(ts.get('Goals') == ['0', '1', '1'] and ts.get('Shots (incl. goals)') == ['0', '1', '1'], f'team stats by half: goals and shots {ts}')
     heads = page.locator('.summary-table thead th').all_inner_texts()
     check('AVG' not in [h.upper() for h in heads] and 'LONG' not in [h.upper() for h in heads], 'no average or longest shift columns')
     check(all(x in [h.upper() for h in heads] for x in ['TIME', 'SHIFTS', 'VS PAR', 'OWED NEXT', 'G', 'A', 'PTS', '+/−']), f'summary columns: {heads}')

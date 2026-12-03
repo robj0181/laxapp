@@ -8,6 +8,7 @@ import { getGameEvents, resolveEvents } from '../events.js';
 import { clockAt, computeGame, computeStats, designatedGoalies } from '../engine.js';
 import { makeRosterLookup } from '../lineup.js';
 import { tournamentOwed } from '../owed.js';
+import { teamStatsByPeriod } from '../report.js';
 import { mmss } from '../format.js';
 import { shareBackup } from '../backup.js';
 import { refresh } from '../app.js';
@@ -105,6 +106,17 @@ export async function render({ params }) {
         h('tbody',
           h('tr', h('th', 'Us'), Array.from({ length: periods }, (_, i) => h('td.mono', String(sc.byPeriod[i + 1]?.us || 0))), h('td.mono', h('b', String(sc.us)))),
           h('tr', h('th', 'Them'), Array.from({ length: periods }, (_, i) => h('td.mono', String(sc.byPeriod[i + 1]?.them || 0))), h('td.mono', h('b', String(sc.them)))))))),
+
+    h('h3.section-title', 'Team stats by period'),
+    (() => {
+      const ts = teamStatsByPeriod({
+        events: r.events, periods, periodLabels: Array.from({ length: periods }, (_, i) => periodShort(tournament, i + 1)),
+        draw, customs, shownPlays: team.defaults.keyPlays,
+      });
+      return h('div.grid-wrap', h('table.plan.summary-table.team-stats',
+        h('thead', h('tr', ts.columns.map((c, i) => h(i === 0 ? 'th.sticky' : 'th', c.label)))),
+        h('tbody', ts.rows.map((row) => h('tr', row.cells.map((c, i) => (i === 0 ? h('th.sticky.pcell', { scope: 'row' }, c) : h('td.mono', i === row.cells.length - 1 ? h('b', c) : c))))))));
+    })(),
 
     h('h3.section-title', 'Players'),
     h('div.grid-wrap', h('table.plan.summary-table',

@@ -55,7 +55,7 @@ const shiftCount = (t) => t.shifts.length + (t.slot != null ? 1 : 0);
  * Returns {columns, rows, total}; every cell is display text (also used for CSV).
  */
 export function gameTable({ players, state, stats, owedNext = {}, customs = [], draw = false }) {
-  const slots = slotsUsed([state]);
+  const slots = []; // minutes by position have their own view
   const sc = statColumns({ draw, customs });
   const columns = [
     { key: 'jersey', label: '#' }, { key: 'name', label: 'Player' }, { key: 'time', label: 'Time' }, { key: 'shifts', label: 'Shifts' },
@@ -98,8 +98,7 @@ export function gameTable({ players, state, stats, owedNext = {}, customs = [], 
  * played and owed time now. vs par is the net of each game's result.
  */
 export function tournamentTable({ players, results, owedNow = {}, customs = [], draw = false }) {
-  const states = results.map((r) => r.state);
-  const slots = slotsUsed(states);
+  const slots = []; // minutes by position have their own view
   const sc = statColumns({ draw, customs });
   const columns = [
     { key: 'jersey', label: '#' }, { key: 'name', label: 'Player' }, { key: 'gp', label: 'GP' }, { key: 'time', label: 'Time' },
@@ -209,7 +208,7 @@ export async function loadReport(tournamentId) {
       events, clock, players, isAvailableBase: (id) => lookup.isAvailable(game.id, id),
       designatedGoalies: designatedGoalies(game.id, data.lineups, events), owed: owed.before[game.id] || {}, settings: team.defaults,
     });
-    results.push({ game, index, clock, state, stats: computeStats(events) });
+    results.push({ game, index, clock, state, events, stats: computeStats(events) });
   }
   return {
     data, tournament, games, players, team, owed, results,
@@ -358,4 +357,49 @@ export function alertsSummary({ players, results, flags, owedNow = {} }) {
   under.sort((a, b) => a.gap - b.gap);
   over.sort((a, b) => b.gap - a.gap);
   return { under, over };
+}
+
+// ---------------------------------------------------------------- Team stats by period
+
+/**
+ * Team totals by period (not per player): rows are stats, columns are the
+ * periods and a Total. Goals count as shots. Faceoffs/draws show won-lost.
+ */
+export function teamStatsByPeriod({ events, periods, periodLabels, draw = false, customs = [], shownPlays = null }) {
+  const cnt = {}; // type -> [per period...]
+  const bump = (type, p) => {
+    if (!cnt[type]) cnt[type] = Array(periods).fill(0);
+    if (p >= 1 && p <= periods) cnt[type][p - 1]++;
+  };
+  for (const e of events) {
+    if (e.kind !== 'stat') continue;
+    bump(e.type, e.period);
+    if (e.type === 'goal') bump('shot', e.period); // goals count as shots
+  }
+  const get = (t) => cnt[t] || Array(periods).fill(0);
+  const sum = (a) => a.reduce((x, y) => x + y, 0);
+  const plain = (label, t) => { const v = get(t); return { key: t, cells: [label, ...v.map(String), String(sum(v))] }; };
+  const rows = [
+    plain('Goals', 'goal'),
+    plain('Opponent goals', 'oppGoal'),
+    plain('Assists', 'assist'),
+    plain('Shots (incl. goals)', 'shot'),
+  ];
+  const fw = get('foWon');
+  const fl = get('foLost');
+  rows.push({ key: 'fo', cells: [draw ? 'Draws won-lost' : 'Faceoffs won-lost', ...fw.map((w, i) => `${w}-${fl[i]}`), `${sum(fw)}-${sum(fl)}`] });
+  for (const [label, t] of [['Ground balls', 'gb'], ['Takeaways', 'takeaway'], ['Caused turnovers', 'causedTO'], ['Turnovers', 'turnover'], ['Saves', 'save']]) rows.push(plain(label, t));
+  for (const c of customs) rows.push(plain(c.label, c.id));
+  // Hide key plays the team doesn't track (and never logged), to keep it short.
+  const always = new Set(['goal', 'oppGoal', 'assist', 'shot']);
+  const trimmed = rows.filter((r) => {
+    if (always.has(r.key)) return true;
+    const logged = r.key === 'fo' ? sum(fw) + sum(fl) > 0 : sum(get(r.key)) > 0;
+    const tracked = !shownPlays || shownPlays.includes(r.key === 'fo' ? 'foWon' : r.key) || (r.key === 'fo' && shownPlays.includes('foLost'));
+    return logged || tracked;
+  });
+  return {
+    columns: [{ key: 'stat', label: 'Team' }, ...periodLabels.map((l, i) => ({ key: `p${i + 1}`, label: l })), { key: 'total', label: 'Total' }],
+    rows: trimmed,
+  };
 }

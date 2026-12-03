@@ -119,6 +119,19 @@ with sync_playwright() as p:
     check(ph[:2] == ['#', 'PLAYER'] and 'G' in ph and 'TOTAL' in ph and 'LA' in ph, f'minutes by position {ph}')
     page.click('a.tab:has-text("Stats")'); page.wait_for_selector('.report-table')
     check('Ava' in page.inner_text('.report-table'), 'stats tab')
+    # Game report Stats: team by period first, in CSV and image too
+    page.goto(URL + f'#/report/g/{gid}/stats'); page.wait_for_selector('h3:has-text("Team, by period")')
+    check(page.locator('.report-table').count() == 2 and 'Opponent goals' in page.locator('.report-table').first.inner_text(), 'game Stats tab starts with team stats by period')
+    with page.expect_download() as dl:
+        page.click('.share-bar button:has-text("CSV")')
+    t3 = open(dl.value.path(), encoding='utf-8-sig').read()
+    check('Team, by period' in t3 and 'Goals,1,0,1' in t3 and 'Opponent goals,0,1,1' in t3, 'team stats in the CSV')
+    with page.expect_download() as dl:
+        page.click('.share-bar button:has-text("Image")')
+    png3 = open(dl.value.path(), 'rb').read()
+    check(png3[:4] == b'\x89PNG', 'stats image with both tables')
+    if SHOTS: open(f'{SHOTS}/stats_export.png', 'wb').write(png3)
+    page.goto(URL + f'#/report/t/{tid}'); page.wait_for_selector('.report-table')
 
     # CSV and image exports (download fallback in the test browser)
     page.click('a.tab:has-text("Minutes")'); page.wait_for_selector('.report-table')
@@ -136,8 +149,17 @@ with sync_playwright() as p:
     check(png[:4] == b'\x89PNG' and len(png) > 10000, f'PNG image ({len(png)} bytes)')
     if SHOTS: open(f'{SHOTS}/report.png', 'wb').write(png)
     page.evaluate("window.__printed = 0; window.print = () => { window.__printed++; }; 0")
-    page.click('.share-bar button:has-text("PDF")'); page.wait_for_timeout(300)
-    check(page.evaluate('window.__printed') == 1, 'PDF opens the print sheet')
+    with page.expect_download() as dl:
+        page.click('.share-bar button:has-text("PDF")')
+    pdf_path = dl.value.path(); pdf_name = dl.value.suggested_filename
+    pdfb = open(pdf_path, 'rb').read()
+    check(pdfb[:5] == b'%PDF-' and pdf_name.endswith('.pdf'), f'PDF is a real file to share ({pdf_name}, {len(pdfb)} bytes)')
+    check(page.evaluate('window.__printed') == 0, 'PDF no longer relies on the print sheet')
+    import pypdf
+    rd = pypdf.PdfReader(pdf_path)
+    pg = rd.pages[0]
+    check(len(rd.pages) >= 1 and round(float(pg.mediabox.width)) == 792 and round(float(pg.mediabox.height)) == 612, f'PDF opens: {len(rd.pages)} landscape Letter page(s)')
+    if SHOTS: open(f'{SHOTS}/minutes.pdf', 'wb').write(pdfb)
     page.emulate_media(media='print')
     check(not page.locator('#appbar').is_visible() and page.locator('.print-title').is_visible(), 'print layout hides the app chrome')
     page.emulate_media(media='screen')
@@ -161,6 +183,10 @@ with sync_playwright() as p:
     png2 = open(dl.value.path(), 'rb').read()
     check(png2[:4] == b'\x89PNG', 'shift chart image')
     if SHOTS: open(f'{SHOTS}/chart_export.png', 'wb').write(png2)
+    with page.expect_download() as dl:
+        page.click('.share-bar button:has-text("PDF")')
+    rd2 = pypdf.PdfReader(dl.value.path())
+    check(len(rd2.pages) >= 1, f'shift chart PDF ({len(rd2.pages)} page(s))')
     page.click('a.tab:has-text("Alerts")'); page.wait_for_timeout(300)
     check(any('Ava' in o for o in page.locator('.alert-item.lvl-ahead').all_inner_texts()), 'game 1 alerts: Ava meaningfully over (played all 34:00)')
     check(any('Hal' in u for u in page.locator('.alert-item.lvl-red').all_inner_texts()), 'game 1 alerts: Hal well behind (no time)')

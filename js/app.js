@@ -15,7 +15,7 @@ import * as live from './screens/live.js';
 import * as summary from './screens/summary.js';
 import * as reports from './screens/reports.js';
 
-export const APP_VERSION = '0.6.1';
+export const APP_VERSION = '0.6.3';
 
 const ROUTES = {
   '': home,

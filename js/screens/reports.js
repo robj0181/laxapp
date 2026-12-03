@@ -9,9 +9,9 @@ import { dateRange, mmss } from '../format.js';
 import { FORMATS } from '../defaults.js';
 import {
   loadReport, minutesMatrix, gameMinutes, positionMatrix, playerPositions, gameTable, tournamentTable,
-  alertsSummary, chartData, toCsv,
+  alertsSummary, chartData, toCsv, teamStatsByPeriod,
 } from '../report.js';
-import { shareCsv, shareFile, reportImage, printPdf, safeName, chartColor } from '../export.js';
+import { shareCsv, shareFile, reportImage, reportPdf, safeName, chartColor } from '../export.js';
 import { gameLabel } from './common.js';
 
 // ---------------------------------------------------------------- list
@@ -42,7 +42,7 @@ function renderTable(table, { onRow, highlight } = {}) {
       table.total ? h('tr.total-row', table.total.map((c, i) => (i === nameIdx ? h('th.sticky.pcell', { scope: 'row' }, c) : h('td.mono', c)))) : null)));
 }
 
-function shareBar({ csv, image, fileBase, title }) {
+function shareBar({ csv, image, pdf, fileBase, title }) {
   return h('div.share-bar.no-print',
     h('span.small.muted', 'Share:'),
     h('button.btn', {
@@ -58,7 +58,17 @@ function shareBar({ csv, image, fileBase, title }) {
         } catch (e) { toast(`Couldn’t make the image: ${e.message || e}`); }
       },
     }, 'Image'),
-    h('button.btn', { type: 'button', onclick: printPdf }, 'PDF'));
+    h('button.btn', {
+      type: 'button',
+      onclick: async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        try {
+          const blob = await pdf();
+          await shareFile(blob, `${safeName(fileBase)}.pdf`, title);
+        } catch (err) { toast(`Couldn’t make the PDF: ${err.message || err}`); } finally { btn.disabled = false; }
+      },
+    }, 'PDF'));
 }
 
 function tabs(base, current, list) {
@@ -158,6 +168,7 @@ async function tournamentView(tid, tab) {
       fileBase, title: `${t.name} ${label}`,
       csv: () => toCsv([{ title: `${r.team.name} · ${t.name} · ${label}`, lines: [[subtitle]], table }]),
       image: () => reportImage({ team: r.team, title: `${t.name} · ${label}`, subtitle, table }),
+      pdf: () => reportPdf({ team: r.team, title: `${t.name} · ${label}`, subtitle, table }),
     }) : null,
   );
 }
@@ -197,7 +208,9 @@ async function gameView(gid, tab) {
   const alerts = alertsSummary({ players: r.players, results: [res], flags: r.team.defaults.flags, owedNow: owedNext });
   const open = (id) => playerSheet(r, id, [res]);
 
+  const periodLabels = Array.from({ length: periods }, (_, i) => periodShort(t, i + 1));
   let table = null;
+  let teamTable = null;
   let chart = null;
   let body;
   let label;
@@ -220,10 +233,13 @@ async function gameView(gid, tab) {
     body = [renderTable(table, { onRow: (row) => open(row.id) })];
   } else {
     label = 'Stats';
+    teamTable = teamStatsByPeriod({ events: res.events, periods, periodLabels, draw: r.draw, customs: r.customs, shownPlays: r.team.defaults.keyPlays });
     table = gameTable({ players: r.players, state: res.state, stats: res.stats, owedNext, customs: r.customs, draw: r.draw });
-    body = [renderTable(table, { onRow: (row) => open(row.id) })];
+    body = [
+      h('h3.section-title', 'Team, by period'), renderTable(teamTable),
+      h('h3.section-title', 'Players'), renderTable(table, { onRow: (row) => open(row.id) }),
+    ];
   }
-  const periodLabels = Array.from({ length: periods }, (_, i) => periodShort(t, i + 1));
   const fileBase = `${t.name || 'Tournament'} ${gameLabel(game, gi)} ${label}`;
   return h('div',
     h('div.card.center.score-card',
@@ -237,10 +253,12 @@ async function gameView(gid, tab) {
       fileBase, title: `${gameLabel(game, gi)} ${label}`,
       csv: () => toCsv([
         { title: `${r.team.name} · ${t.name} · ${gameLabel(game, gi)} · ${label}`, lines: [[subtitle]] },
-        ...(table ? [{ table }] : []),
+        ...(teamTable ? [{ title: 'Team, by period', table: teamTable }] : []),
+        ...(table ? [{ title: teamTable ? 'Players' : '', table }] : []),
         ...(chart ? [{ title: 'Shifts (period, player, from, to, slot)', lines: chart.rows.flatMap((row) => row.bars.map((b) => [periodLabels[b.period - 1], row.label, mmss(b.from * game.periodLengthSec), mmss(b.to * game.periodLengthSec), b.slot])) }] : []),
       ]),
-      image: () => reportImage({ team: r.team, title: `${gameLabel(game, gi)} · ${label}`, subtitle, table, chart, periodLabels, format: t.format }),
+      image: () => reportImage({ team: r.team, title: `${gameLabel(game, gi)} · ${label}`, subtitle, tables: [teamTable, table], chart, periodLabels, format: t.format }),
+      pdf: () => reportPdf({ team: r.team, title: `${gameLabel(game, gi)} · ${label}`, subtitle, tables: [teamTable, table], chart, periodLabels, format: t.format }),
     }),
   );
 }
