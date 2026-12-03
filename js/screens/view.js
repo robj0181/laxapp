@@ -109,7 +109,7 @@ async function listView() {
         h('div.pname', titleOf(r)),
         h('div.psub', [r.payload?.team, r.ctx ? (kindWord(r) === 'season' ? 'Season' : 'Tournament') : 'Waiting for the host…', r.coach ? `You: ${r.coach.name}` : null, r.gone ? 'no longer shared' : null].filter(Boolean).join(' · '))),
       h('span.small.muted', 'Open →')))),
-    h('p.small.muted', 'Everything received stays on this phone until you remove it. The host’s cloud copy of each game is deleted 7 days after the game.'),
+    h('p.small.muted', 'Everything received stays on this phone until you remove it. The host’s cloud copy is deleted 7 days after the season or tournament ends.'),
   );
 }
 

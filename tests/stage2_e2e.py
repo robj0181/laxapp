@@ -269,9 +269,12 @@ with sync_playwright() as p:
     }""", room2)
     check(readable == 'denied', f'expired room cannot be read ({readable})')
     QUIET['net'] = False
-    host.evaluate("""async (tid) => { const db = await import('./js/db.js'); const s = await db.getMeta('share:t:' + tid); await db.setMeta('share:t:' + tid, { ...s, expiresAt: Date.now() - 1 }); }""", tid)
+    host.evaluate("""async (tid) => { const db = await import('./js/db.js'); const s = await db.getMeta('share:t:' + tid); const d = await import('./js/data.js'); const x = await d.loadTournament(tid);
+      await d.saveTournament({ ...x.tournament, endDate: '2020-01-01' });
+      for (const g of x.games) await d.saveGame({ ...g, status: 'final', startTime: '2020-01-01T09:00' });
+      for (const g of x.games) await db.tx(db.EVENT_STORE, 'readwrite', async (st, p) => { for (const ev of await p(st[db.EVENT_STORE].getAll())) await p(st[db.EVENT_STORE].put({ ...ev, wallTime: Date.parse('2020-01-01') })); }); }""", tid)
     n = host.evaluate("async () => (await import('./js/share.js')).cleanupExpired()")
-    check(n == 1 and 'games' not in admin('/__admin/dump')['tree'], 'host deletes expired rooms when the app opens')
+    check(n == 1 and 'games' not in admin('/__admin/dump')['tree'], 'host deletes rooms once the tournament is long over')
 
     # ---- home tile for viewers
     view.goto(URL); view.wait_for_selector('.nav-grid')

@@ -10,10 +10,11 @@
 //   /games/{room}/notes/{gameId}/{id}    encrypted notes written by coaches' phones
 //   /games/{room}/inbox/{gameId}/{id}    encrypted stats/clock events from coaches' phones (Stage 3)
 //   /games/{room}/presence/{uid}         encrypted "here" marks (Stage 3)
-// Each game's events and notes are deleted from the cloud 7 days after that
-// game ends; the room itself expires 7 days after the last game (the rules
-// refuse reads after that). The room id, the key and all names travel only in
-// the QR code. This phone always keeps everything.
+// The room and every game in it stay until 7 days after the season or
+// tournament ends (no end date: until sharing is stopped). The database rules
+// cap a room's expiry at 60 days ahead, so the host phone pushes it forward
+// each time it syncs. The room id, the key and all names travel only in the QR
+// code. This phone always keeps everything.
 //
 // Events are saved on the phone first; the outbox uploads them after, so GO
 // and GOAL never wait for the network.
@@ -29,7 +30,7 @@ import { startPresence } from './presence.js';
 import { fillStartingLineup, syncGameStatus } from './gameops.js';
 
 const DAY = 24 * 60 * 60 * 1000;
-export const KEEP_AFTER_GAME = 7 * DAY;
+export const KEEP_AFTER_END = 7 * DAY;
 const MAX_AHEAD = 59 * DAY; // the database rules refuse expiry dates more than 60 days ahead
 const CHUNK = 100;
 
@@ -70,26 +71,35 @@ const dayEnd = (iso) => {
   return m ? new Date(+m[1], +m[2] - 1, +m[3], 23, 59, 59).getTime() : null;
 };
 
-/** When a game's cloud copy is deleted: 7 days after it ends (null = not finished). */
-export function gameExpiry(game, events) {
-  if (!game || game.status !== 'final') return null;
-  const last = events.reduce((m, e) => Math.max(m, e.wallTime || 0), 0);
-  const end = last || dayEnd(game.startTime) || null;
-  return end ? end + KEEP_AFTER_GAME : null;
+/**
+ * When sharing ends: 7 days after the latest of the end date, any game date and
+ * any recorded event. null = no end date, or a game still in progress, so
+ * sharing stays on until the coach stops it.
+ */
+export function shareEnd(tournament, games, eventsByGame) {
+  const last = dayEnd(tournament.endDate);
+  if (!last || games.some((g) => g.status === 'live')) return null;
+  let end = last;
+  for (const g of games) {
+    end = Math.max(end, dayEnd(g.startTime) || 0);
+    for (const e of eventsByGame[g.id] || []) end = Math.max(end, e.wallTime || 0);
+  }
+  return end + KEEP_AFTER_END;
 }
 
-/**
- * When the whole room expires: 7 days after the last game (finished, or
- * planned on a date), and never before 7 days from now while it's in use.
- */
-export function roomExpiry(games, eventsByGame, now = Date.now()) {
-  let end = now + KEEP_AFTER_GAME;
-  for (const g of games) {
-    const fin = gameExpiry(g, eventsByGame[g.id] || []);
-    if (fin) end = Math.max(end, fin);
-    else if (dayEnd(g.startTime)) end = Math.max(end, dayEnd(g.startTime) + KEEP_AFTER_GAME);
-  }
-  return Math.min(end, now + MAX_AHEAD);
+/** The cloud room's expiry date: the end of sharing, within the rules' limit. */
+export function roomExpiry(endsAt, now = Date.now()) {
+  return Math.min(endsAt ?? Infinity, now + MAX_AHEAD);
+}
+
+/** Has sharing ended? Worked out fresh, so a moved end date counts. */
+async function hasEnded(tournamentId, now = Date.now()) {
+  const data = await loadTournament(tournamentId);
+  if (!data) return false;
+  const eventsByGame = {};
+  for (const g of data.games) eventsByGame[g.id] = await getGameEvents(g.id);
+  const end = shareEnd(data.tournament, data.games, eventsByGame);
+  return end != null && end <= now;
 }
 
 // ---------------------------------------------------------------- what viewers get
@@ -175,7 +185,7 @@ export async function startShare(tournamentId) {
     room: randomId(),
     key: newKeyText(),
     createdAt: Date.now(),
-    expiresAt: Date.now() + KEEP_AFTER_GAME,
+    expiresAt: Date.now() + MAX_AHEAD,
     hostUid: null,
     metaExpiresAt: 0,
     ctxJson: '',
@@ -218,14 +228,14 @@ export async function deleteGameCloud(gameId) {
   scheduleSync(game.tournamentId, 0); // drop it from the context too
 }
 
-/** On app open: delete rooms past their expiry date, and rooms from the old per-game sharing. */
+/** On app open: delete rooms whose season or tournament is over, and rooms from the old per-game sharing. */
 export async function cleanupExpired(now = Date.now()) {
   if (!syncConfigured()) return 0;
   let n = 0;
   for (const row of await allShareRows()) {
     const share = row.value;
     const legacy = !row.key.startsWith('share:t:');
-    if (!legacy && share.expiresAt > now) continue;
+    if (!legacy && !(await hasEnded(share.tournamentId, now))) continue;
     try {
       if (share.hostUid) {
         try { await hostCloud().del(`games/${share.room}`); } catch (err) { if (!(err instanceof CloudError) || !err.denied) throw err; }
@@ -280,11 +290,12 @@ async function patchShare(tournamentId, changes) {
 async function runSync(tournamentId) {
   let share = await getShare(tournamentId);
   if (!share || share.broken) return;
-  if (share.hostUid && share.expiresAt <= Date.now()) { setStatus(tournamentId, { state: 'expired', pending: 0 }); return; }
   const data = await loadTournament(tournamentId);
   if (!data) return;
   const eventsByGame = {};
   for (const g of data.games) eventsByGame[g.id] = await getGameEvents(g.id);
+  const endsAt = shareEnd(data.tournament, data.games, eventsByGame);
+  if (endsAt != null && endsAt <= Date.now()) { setStatus(tournamentId, { state: 'expired', pending: 0 }); return; }
   const countPending = (sh) => {
     const done = new Set(sh.uploaded);
     return data.games.filter((g) => !(sh.removedGames || []).includes(g.id))
@@ -296,25 +307,13 @@ async function runSync(tournamentId) {
     const uid = await c.uid();
 
     // 1. Room meta (who may write, and when reads stop).
-    const want = roomExpiry(data.games, eventsByGame);
+    const want = roomExpiry(endsAt);
     if (share.hostUid !== uid || !share.metaExpiresAt || Math.abs(want - share.metaExpiresAt) > DAY) {
       await c.put(`games/${share.room}/meta`, { hostUid: uid, expiresAt: want });
       share = await patchShare(tournamentId, { hostUid: uid, metaExpiresAt: want, expiresAt: want });
     }
 
-    // 2. Games finished more than 7 days ago: delete their cloud copy.
-    for (const g of data.games) {
-      if ((share.removedGames || []).includes(g.id)) continue;
-      const exp = gameExpiry(g, eventsByGame[g.id]);
-      if (exp && exp <= Date.now()) {
-        await c.del(`games/${share.room}/events/${g.id}`);
-        await c.del(`games/${share.room}/notes/${g.id}`);
-        await c.del(`games/${share.room}/inbox/${g.id}`);
-        share = await patchShare(tournamentId, (cur) => ({ removedGames: [...new Set([...(cur.removedGames || []), g.id])] }));
-      }
-    }
-
-    // 3. Context, when it changed.
+    // 2. Context, when it changed.
     const ctx = buildContext(data, await tournamentOwed(data), { skip: share.removedGames || [] });
     const json = JSON.stringify(ctx);
     if (json !== share.ctxJson) {
@@ -322,7 +321,7 @@ async function runSync(tournamentId) {
       share = await patchShare(tournamentId, { ctxJson: json });
     }
 
-    // 4. Events not yet uploaded, oldest first, under their game.
+    // 3. Events not yet uploaded, oldest first, under their game.
     const done = new Set(share.uploaded);
     const pending = data.games.filter((g) => !(share.removedGames || []).includes(g.id))
       .flatMap((g) => eventsByGame[g.id].filter((e) => !done.has(e.id)))
@@ -355,7 +354,7 @@ async function runSync(tournamentId) {
 /** Retry every shared season/tournament (signal came back, app reopened). */
 export async function syncAll() {
   if (!syncConfigured()) return;
-  for (const share of await listShares()) if (share.expiresAt > Date.now() && !share.broken) scheduleSync(share.tournamentId, 0);
+  for (const share of await listShares()) if (!share.broken) scheduleSync(share.tournamentId, 0);
 }
 
 /** Wire the outbox to new events, setup changes and the phone coming back online. */
@@ -377,7 +376,7 @@ export function startOutbox() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncAll(); });
   cleanupExpired().finally(async () => {
     syncAll();
-    for (const share of await listShares()) if (share.hostUid && share.expiresAt > Date.now()) followNotes(share);
+    for (const share of await listShares()) if (share.hostUid) followNotes(share);
   });
 }
 
@@ -439,7 +438,7 @@ export function setHereGame(gameId) { hereGame = gameId || null; for (const f of
 export const presenceFor = (tournamentId) => follows.get(tournamentId)?.list || [];
 
 export function followNotes(share) {
-  if (!share || follows.has(share.tournamentId) || share.expiresAt <= Date.now()) return;
+  if (!share || follows.has(share.tournamentId)) return;
   const f = { list: [] };
   follows.set(share.tournamentId, f);
   let chain = Promise.resolve();

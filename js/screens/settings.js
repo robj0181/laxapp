@@ -362,6 +362,8 @@ function backupSection(lastBackupAt, persisted) {
       if (!ok) return;
       try {
         await restoreBackup(data);
+        // Restart if sharing came back, so the restored cloud sign-in is used.
+        if ((data.stores.meta || []).some((row) => row.key.startsWith('share:'))) { location.reload(); return; }
         toast('Backup restored.');
         await refresh();
       } catch (err) {
@@ -398,13 +400,13 @@ async function multiPhoneSection() {
   const configured = syncConfigured();
   const shares = configured ? await listShares() : [];
   const auth = await getMeta('cloudAuth', null);
-  const live = shares.filter((s) => s.expiresAt > Date.now());
+  const live = shares;
   const waiting = live.reduce((n, s) => n + (syncStatus(s.tournamentId)?.pending || 0), 0);
   return h('div',
     h('h3.section-title', 'Multi-phone'),
     h('div.card.stack',
       configured
-        ? h('p.small', 'Coaches’ phones can follow a season or tournament live: open it and tap Share. Game events are encrypted on this phone before upload; players’ names travel only in the QR code. Each game’s cloud copy is deleted 7 days after the game.')
+        ? h('p.small', 'Coaches’ phones can follow a season or tournament live: open it and tap Share. Game events are encrypted on this phone before upload; players’ names travel only in the QR code. Share once: the cloud copy stays until 7 days after the season or tournament ends.')
         : h('p.small', 'Not set up. Multi-phone sync needs the Firebase settings added to the app (a one-time setup). Everything else works on this phone alone.'),
       configured ? h('div.small.muted', [
         `Shared seasons and tournaments: ${live.length}`,

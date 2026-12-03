@@ -161,7 +161,7 @@ export async function render({ params }) {
     share ? h('div.card.stack', { style: { marginTop: '12px' } },
       h('strong', `Shared with coaches’ phones (whole ${season ? 'season' : 'tournament'})`),
       h('p.small.muted', inCloud
-        ? 'This game’s encrypted cloud copy is deleted automatically 7 days after the game. Coaches keep what they already have; this phone keeps everything.'
+        ? `This game’s encrypted cloud copy stays until 7 days after the ${season ? 'season' : 'tournament'} ends. Coaches keep what they already have; this phone keeps everything.`
         : 'This game’s cloud copy has been deleted. Coaches keep what they already have; this phone keeps everything.'),
       h('div.row',
         h('button.btn.grow', { type: 'button', onclick: () => openShareSheet(game.tournamentId) }, 'Show QR code'),

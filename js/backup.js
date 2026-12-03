@@ -13,8 +13,11 @@ export async function buildBackup() {
   const stores = await tx(ALL_STORES, 'readonly', async (s, p) => {
     const out = {};
     for (const name of ALL_STORES) out[name] = await p(s[name].getAll());
-    // The phone's cloud sign-in stays on the phone.
-    out[META_STORE] = out[META_STORE].filter((row) => row.key !== 'cloudAuth');
+    // The cloud sign-in is only needed to keep updating a shared season or
+    // tournament after a restore; without one it stays on the phone.
+    if (!out[META_STORE].some((row) => row.key.startsWith('share:'))) {
+      out[META_STORE] = out[META_STORE].filter((row) => row.key !== 'cloudAuth');
+    }
     return out;
   });
   return {
@@ -98,10 +101,19 @@ export async function restoreBackup(data) {
       if (row) keep[key] = row;
     }
     for (const name of ALL_STORES) await p(s[name].clear());
+    // A backup with sharing in it brings its cloud sign-in along: that sign-in
+    // is what the database lets update the shared copy.
+    const meta = data.stores[META_STORE] || [];
+    const auth = meta.some((row) => row.key.startsWith('share:')) && meta.find((row) => row.key === 'cloudAuth');
+    if (auth) keep.cloudAuth = auth;
     for (const name of ALL_STORES) {
       for (const row of data.stores[name] || []) {
         if (name === META_STORE && DEVICE_META.has(row.key)) continue;
-        await p(s[name].put(row));
+        // Upload everything again: the cloud may not match this older copy.
+        const fresh = name === META_STORE && row.key.startsWith('share:t:')
+          ? { ...row, value: { ...row.value, uploaded: [], ctxJson: '', metaExpiresAt: 0, broken: false } }
+          : row;
+        await p(s[name].put(fresh));
       }
     }
     for (const row of Object.values(keep)) await p(s[META_STORE].put(row));

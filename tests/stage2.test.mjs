@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   encryptJson, decryptJson, newKeyText, packJson, unpackJson, shortUuid, longUuid, randomId, b64urlEncode, b64urlDecode,
 } from '../js/crypto.js';
-import { buildContext, buildPayload, gameExpiry, roomExpiry, gameTag } from '../js/share.js';
+import { buildContext, buildPayload, shareEnd, roomExpiry, gameTag } from '../js/share.js';
 import { qrMatrix } from '../js/qr.js';
 
 test('encrypt and decrypt with a per-game key', async () => {
@@ -80,16 +80,17 @@ test('the QR payload carries the names (and only short ones)', () => {
   assert.deepEqual(pl.coaches.map((c) => c[1]), ['Coach Rob', 'Kelly']);
 });
 
-test('each game’s cloud copy expires 7 days after the game; the room after the last game', () => {
+test('sharing lasts until 7 days after the season or tournament ends', () => {
   const day = 86400000;
-  const ended = new Date(2026, 4, 23, 11).getTime();
-  assert.equal(gameExpiry({ status: 'final' }, [{ wallTime: ended - 5000 }, { wallTime: ended }]), ended + 7 * day);
-  assert.equal(gameExpiry({ status: 'live' }, [{ wallTime: ended }]), null, 'not until the game is over');
+  const end = new Date(2026, 4, 25, 23, 59, 59).getTime();
+  const t = { endDate: '2026-05-25' };
+  assert.equal(shareEnd(t, [{ id: 'a', status: 'final' }], {}), end + 7 * day);
+  assert.equal(shareEnd(t, [{ id: 'a', status: 'planned', startTime: '2026-05-30T10:00' }], {}), new Date(2026, 4, 30, 23, 59, 59).getTime() + 7 * day, 'a later game extends it');
+  assert.equal(shareEnd(t, [{ id: 'a', status: 'live' }], {}), null, 'never ends mid-game');
+  assert.equal(shareEnd({ endDate: '' }, [{ id: 'a', status: 'final' }], {}), null, 'no end date: stays on');
   const now = new Date(2026, 4, 20, 12).getTime();
-  const r = roomExpiry([{ id: 'a', status: 'planned', startTime: '2026-05-30T10:00' }], {}, now);
-  assert.equal(new Date(r).getDate(), 6, 'a planned game keeps the room until 7 days after its date (June 6)');
-  assert.ok(roomExpiry([{ id: 'a', status: 'planned', startTime: '2027-05-30T10:00' }], {}, now) < now + 60 * day, 'never beyond the rules’ limit');
-  assert.equal(roomExpiry([], {}, now), now + 7 * day);
+  assert.ok(roomExpiry(null, now) < now + 60 * day, 'within the rules’ limit');
+  assert.equal(roomExpiry(now + 10 * day, now), now + 10 * day);
 });
 
 test('a realistic join link fits a comfortably scannable QR code', async () => {

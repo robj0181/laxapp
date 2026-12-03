@@ -32,7 +32,7 @@ export async function openShareSheet(tournamentId) {
   const word = t?.kind === 'season' ? 'season' : 'tournament';
   if (!(await getShare(tournamentId))) {
     const ok = await confirmSheet(`Share this ${word}?`,
-      `Coaches who scan the QR code follow every game of this ${word} live, including games you add later; what each coach can do in a game comes from that game’s coach roles. Game events are encrypted on this phone before upload; players’ names travel only in the QR code. Each game’s cloud copy is deleted 7 days after the game. This phone keeps everything either way.`,
+      `Coaches who scan the QR code follow every game of this ${word} live, including games you add later; what each coach can do in a game comes from that game’s coach roles. Game events are encrypted on this phone before upload; players’ names travel only in the QR code. Share once: it stays on until 7 days after the ${word}’s end date (with no end date, until you stop sharing). This phone keeps everything either way.`,
       { ok: `Share ${word}` });
     if (!ok) return;
   }
@@ -79,7 +79,7 @@ export async function confirmStopSharing(tournamentId) {
 
 /** Delete one game's cloud copy now (asks first). */
 export async function confirmDeleteGameCloud(gameId) {
-  const ok = await confirmSheet('Delete this game’s cloud copy?', 'Coaches’ phones keep what they already have. This phone keeps the whole game. (It happens anyway 7 days after the game.)', { ok: 'Delete cloud copy', danger: true });
+  const ok = await confirmSheet('Delete this game’s cloud copy?', 'Coaches’ phones keep what they already have. This phone keeps the whole game. It can’t be uploaded again.', { ok: 'Delete cloud copy', danger: true });
   if (!ok) return false;
   try {
     await deleteGameCloud(gameId);
