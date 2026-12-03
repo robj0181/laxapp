@@ -1,5 +1,6 @@
-// Roster: list, add/edit, default position per format (incl. Goalie), backup-goalie flag, bulk import.
-import { h, clear, setHeader, field, segmented, toggle, sheet, confirmSheet, toast } from '../ui.js';
+// Roster: list, add/edit, default position per format (incl. Goalie), bulk import.
+// Positions here are defaults only; nothing on game day is restricted by them.
+import { h, clear, setHeader, field, segmented, sheet, confirmSheet, toast } from '../ui.js';
 import { getPlayers, savePlayer, deleteRecord, displayName, fullName, playerInUse } from '../data.js';
 import { refresh } from '../app.js';
 
@@ -10,12 +11,12 @@ export async function render() {
     actions: [h('button.icon-btn', { type: 'button', onclick: () => importSheet(), 'aria-label': 'Import players' }, 'Import')],
   });
   const players = await getPlayers();
-  const goalies = players.filter(isGoalieCapable).length;
+  const goalies = players.filter(isDefaultGoalie).length;
 
   return h('div',
     h('button.btn.primary.block.big', { type: 'button', onclick: () => editPlayer(null, players) }, '+ Add player'),
     h('h3.section-title', players.length
-      ? `${players.length} player${players.length === 1 ? '' : 's'} · ${goalies} goalie-capable`
+      ? `${players.length} player${players.length === 1 ? '' : 's'} · ${goalies} goalie${goalies === 1 ? '' : 's'}`
       : 'No players yet'),
     players.length
       ? h('div.list', players.map((p) => playerRow(p, () => editPlayer(p, players))))
@@ -25,18 +26,15 @@ export async function render() {
   );
 }
 
-/** A player whose default position is Goalie in either format can always play goalie. */
-export function isGoalieCapable(p) {
-  return !!p.goalieCapable || p.defaultSixesPos === 'G' || p.defaultFieldPos === 'G';
+/** Default position is Goalie in either format (used to suggest goalies; any player can still be put in net). */
+export function isDefaultGoalie(p) {
+  return p.defaultSixesPos === 'G' || p.defaultFieldPos === 'G';
 }
 
 export function positionBadges(p) {
-  const primaryG = p.defaultSixesPos === 'G' || p.defaultFieldPos === 'G';
   return h('div.badges',
     h('span.badge', { title: 'Sixes default', class: p.defaultSixesPos === 'G' ? 'g' : '' }, h('span.fmt', '6s'), p.defaultSixesPos),
-    h('span.badge', { title: 'Field default', class: p.defaultFieldPos === 'G' ? 'g' : '' }, h('span.fmt', 'F'), p.defaultFieldPos),
-    // Backup goalie: a field player who can also play in net.
-    !primaryG && p.goalieCapable ? h('span.badge.g', { title: 'Can play goalie' }, 'G') : null);
+    h('span.badge', { title: 'Field default', class: p.defaultFieldPos === 'G' ? 'g' : '' }, h('span.fmt', 'F'), p.defaultFieldPos));
 }
 
 function playerRow(p, onClick) {
@@ -54,7 +52,7 @@ async function editPlayer(player, all) {
   const isNew = !player;
   const draft = player
     ? { ...player }
-    : { firstName: '', lastName: '', nickname: '', jersey: '', defaultSixesPos: 'A', defaultFieldPos: 'M', goalieCapable: false };
+    : { firstName: '', lastName: '', nickname: '', jersey: '', defaultSixesPos: 'A', defaultFieldPos: 'M' };
 
   const result = await sheet(isNew ? 'Add player' : `Edit ${displayName(player)}`, (close) => {
     const first = h('input', { type: 'text', value: draft.firstName, autocomplete: 'off', autocapitalize: 'words', maxlength: 30 });
@@ -65,8 +63,7 @@ async function editPlayer(player, all) {
     const submit = (addAnother) => {
       draft.firstName = first.value.trim();
       draft.lastName = last.value.trim();
-      // A primary goalie is always goalie-capable.
-      if (draft.defaultSixesPos === 'G' || draft.defaultFieldPos === 'G') draft.goalieCapable = true;
+      delete draft.goalieCapable; // retired field from the first build
       draft.nickname = nick.value.trim();
       draft.jersey = jersey.value.trim().replace(/^#/, '');
       clear(msg);
@@ -86,8 +83,7 @@ async function editPlayer(player, all) {
         draft.defaultSixesPos, (v) => { draft.defaultSixesPos = v; }, { name: 'Sixes position' })),
       field('Default position: field', segmented([{ value: 'A', label: 'Attack' }, { value: 'M', label: 'Mid' }, { value: 'D', label: 'Defense' }, { value: 'G', label: 'Goalie' }],
         draft.defaultFieldPos, (v) => { draft.defaultFieldPos = v; }, { name: 'Field position' })),
-      toggle('Can also play goalie', draft.goalieCapable, (v) => { draft.goalieCapable = v; }),
-      h('p.small.muted', { style: { margin: 0 } }, 'These are defaults only. Changing a player’s position for one game, including to or from goalie, is done in that game’s setup and never changes the roster. Flex is also set per game.'),
+      h('p.small.muted', { style: { margin: 0 } }, 'Defaults only. On game day each player starts at this position, but anyone can be moved to any position or slot, including goalie, for that game without changing the roster.'),
       msg,
       h('div.row.between',
         isNew ? h('button.btn', { type: 'button', onclick: () => submit(true) }, 'Save + add another')
@@ -124,9 +120,8 @@ const HEADER_ALIASES = {
   nickname: ['nickname', 'nick', 'goes by'],
   sixes: ['sixes', 'sixes pos', 'sixes position', '6s', 'sixes default'],
   field: ['field', 'field pos', 'field position', 'field default'],
-  goalie: ['goalie', 'g', 'goalie-capable', 'goalie capable', 'gk'],
 };
-const DEFAULT_ORDER = ['jersey', 'firstName', 'lastName', 'nickname', 'sixes', 'field', 'goalie'];
+const DEFAULT_ORDER = ['jersey', 'firstName', 'lastName', 'nickname', 'sixes', 'field'];
 
 function splitLine(line) {
   // CSV with quotes, or tab-separated.
@@ -151,10 +146,6 @@ function normPos(v, allowed) {
   const map = { ATTACK: 'A', ATT: 'A', A: 'A', MIDFIELD: 'M', MID: 'M', MIDDIE: 'M', M: 'M', DEFENSE: 'D', DEFENCE: 'D', DEF: 'D', D: 'D', GOALIE: 'G', GOALKEEPER: 'G', GK: 'G', G: 'G' };
   const p = map[s];
   return p && allowed.includes(p) ? p : '?';
-}
-
-function yes(v) {
-  return /^(y|yes|true|1|g|goalie|x)$/i.test(String(v || '').trim());
 }
 
 /** Parse pasted text or a CSV file into player drafts with per-row problems. */
@@ -205,7 +196,6 @@ export function parseRoster(text) {
         jersey: /^\d{1,3}$/.test(jersey) ? jersey : '',
         defaultSixesPos: sixes,
         defaultFieldPos: fieldPos,
-        goalieCapable: yes(rec.goalie) || sixes === 'G' || fieldPos === 'G',
       },
       problems,
       source: line,
@@ -218,7 +208,7 @@ async function importSheet() {
   const existing = await getPlayers();
   const result = await sheet('Import players', (close) => {
     const text = h('textarea', {
-      placeholder: 'Paste one player per line, e.g.\n12 Ava Smith\n7 Mia Jones\n\nor CSV with a header:\njersey,first name,last name,nickname,sixes,field,goalie\n12,Ava,Smith,,A,M,\n3,Jo,Lee,JoJo,G,G,',
+      placeholder: 'Paste one player per line, e.g.\n12 Ava Smith\n7 Mia Jones\n\nor CSV with a header:\njersey,first name,last name,nickname,sixes,field\n12,Ava,Smith,,A,M\n3,Jo,Lee,JoJo,G,G',
       autocapitalize: 'off', autocorrect: 'off', spellcheck: false,
     });
     const fileInput = h('input', {
@@ -237,10 +227,10 @@ async function importSheet() {
       const good = parsed.filter((r) => !r.problems.includes('no name') && !r.duplicate);
       out.append(
         h('div.table-wrap', h('table',
-          h('thead', h('tr', ['#', 'First', 'Last', 'Nick', '6s', 'F', 'G', ''].map((c) => h('th', c)))),
+          h('thead', h('tr', ['#', 'First', 'Last', 'Nick', '6s', 'F', ''].map((c) => h('th', c)))),
           h('tbody', parsed.map((r) => h('tr', { class: r.problems.includes('no name') ? 'bad' : '' },
             h('td', r.player.jersey), h('td', r.player.firstName), h('td', r.player.lastName), h('td', r.player.nickname),
-            h('td', r.player.defaultSixesPos), h('td', r.player.defaultFieldPos), h('td', r.player.goalieCapable ? 'G' : ''),
+            h('td', r.player.defaultSixesPos), h('td', r.player.defaultFieldPos),
             h('td.small', r.duplicate ? 'already on roster' : r.problems.join('; '))))))),
         h('p.small.muted', 'Missing positions are filled in (sixes A, field M) and can be changed per player afterwards. G in a position column makes Goalie that player’s default.'),
         h('button.btn.primary.block', {

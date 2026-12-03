@@ -9,7 +9,7 @@ import * as home from './screens/home.js';
 import * as settings from './screens/settings.js';
 import * as roster from './screens/roster.js';
 
-export const APP_VERSION = '0.1.1';
+export const APP_VERSION = '0.1.2';
 
 const ROUTES = {
   '': home,

@@ -55,13 +55,14 @@ with sync_playwright() as p:
     check(page.locator('.list-item').count() == 2, 'two players added')
     check(page.locator('.list-item').first.inner_text().startswith('7'), 'sorted by jersey')
     check(page.locator('.badge.g').count() == 1, 'goalie badge shown for primary field goalie')
+    check(page.locator('.sheet').count() == 0 and page.locator('text=Can also play goalie').count() == 0, 'no backup-goalie toggle')
     check('Ava Smith' in page.locator('.pname').all_inner_texts(), 'last name shown on roster')
     mia = page.evaluate('''async () => { const m = await import('./js/data.js'); return (await m.getPlayers()).find(p => p.firstName === 'Mia'); }''')
-    check(mia['defaultFieldPos'] == 'G' and mia['goalieCapable'], f'primary goalie saved and goalie-capable: {mia}')
+    check(mia['defaultFieldPos'] == 'G' and 'goalieCapable' not in mia, f'goalie default saved, no goalieCapable field: {mia}')
 
     # Roster: import
     page.click('#appbar >> text=Import')
-    page.fill('.sheet textarea', 'jersey,first name,last name,nickname,sixes,field,goalie\n3,Jo,Lee,JoJo,goalie,G,\n22,"Kate, Jr",,,attack,mid,\n,,,,,,\n12,Ava,Smith,,D,M,\n99,,,,A,A,')
+    page.fill('.sheet textarea', 'jersey,first name,last name,nickname,sixes,field\n3,Jo,Lee,JoJo,goalie,G\n22,"Kate, Jr",,,attack,mid\n,,,,,\n12,Ava,Smith,,D,M\n99,,,,A,A')
     page.wait_for_selector('.sheet table')
     rows = page.locator('.sheet tbody tr').count()
     check(rows == 4, f'import preview shows 4 rows (got {rows})')
