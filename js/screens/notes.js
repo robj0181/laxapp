@@ -29,29 +29,42 @@ export function nowInGame(events, game, periods, now = Date.now()) {
   return { period: c.phase === 'pre' ? null : c.period, gameClock: null, phase: c.phase };
 }
 
-function noteItem(n, tournament, onTap) {
-  return h(onTap ? 'button.list-item.note-item' : 'div.list-item.note-item', { type: onTap ? 'button' : null, onclick: onTap ? () => onTap(n) : null },
-    h('div.grow',
-      h('div.note-meta.small.muted', [n.author || (n.role === 'Viewer' ? 'Viewer' : 'Host phone'), noteWhen(n, tournament), n.pending ? 'waiting for signal' : null, n.amended ? 'edited' : null].filter(Boolean).join(' · ')),
-      h('div.note-text', n.text)),
-    onTap ? h('span.small.muted', 'Edit') : null);
+function noteItem(n, tournament, onTap, onDelete) {
+  const content = h('div.grow',
+    h('div.note-meta.small.muted', [n.author || (n.role === 'Viewer' ? 'Viewer' : 'Host phone'), noteWhen(n, tournament), n.pending ? 'waiting for signal' : null, n.amended ? 'edited' : null].filter(Boolean).join(' · ')),
+    h('div.note-text', n.text));
+  return h('div.list-item.note-item',
+    onTap ? h('button.note-tap', { type: 'button', onclick: () => onTap(n), 'aria-label': 'Edit note' }, content) : content,
+    onDelete ? h('button.btn.note-del', { type: 'button', onclick: () => onDelete(n), 'aria-label': 'Delete note' }, 'Delete') : null);
 }
 
-/** Read-only list (Summary, reports). */
-export function notesList(notes, tournament, { onTap = null, empty = 'No notes yet.' } = {}) {
+/** A list of notes. onTap: edit (host phone). onDelete: delete button on each note (host phone only). */
+export function notesList(notes, tournament, { onTap = null, onDelete = null, empty = 'No notes yet.' } = {}) {
   if (!notes.length) return h('p.small.muted', empty);
-  return h('div.list.notes-list', notes.map((n) => noteItem(n, tournament, onTap)));
+  return h('div.list.notes-list', notes.map((n) => noteItem(n, tournament, onTap, onDelete)));
+}
+
+/** Host phone: delete any note (asks first). Resolves true if deleted. */
+export async function deleteNote(n) {
+  const who = n.author || (n.role === 'Viewer' ? 'a viewer' : 'this phone');
+  if (!(await confirmSheet('Delete this note?', `“${n.text.length > 80 ? `${n.text.slice(0, 80)}…` : n.text}” from ${who}. It is removed on every phone following this game.`, { ok: 'Delete', danger: true }))) return false;
+  await voidEvent(n);
+  toast('Note deleted.');
+  return true;
 }
 
 /**
  * The notes sheet. opts: {tournament, load: async () => notes, add: async (text, author),
- * edit?: async (note, text), remove?: async (note), authors: [names], author: default name, lockAuthor}
+ * edit?: async (note, text), remove?: true (Delete button on each note), authors: [names], author: default name, lockAuthor}
  */
 export async function notesSheet(opts) {
   const listBox = h('div');
   const draw = async () => {
     const notes = await opts.load();
-    clear(listBox).append(notesList([...notes].reverse(), opts.tournament, { onTap: opts.edit ? (n) => editNote(n) : null }));
+    clear(listBox).append(notesList([...notes].reverse(), opts.tournament, {
+      onTap: opts.edit ? (n) => editNote(n) : null,
+      onDelete: opts.remove ? async (n) => { if (await deleteNote(n)) draw(); } : null,
+    }));
   };
   const editNote = async (n) => {
     const r = await sheet('Edit note', (close) => {
@@ -65,7 +78,7 @@ export async function notesSheet(opts) {
       ];
     });
     if (r?.action === 'save' && r.text.trim() && r.text.trim() !== n.text) await opts.edit(n, r.text.trim());
-    if (r?.action === 'delete' && await confirmSheet('Delete this note?', 'It is removed for every coach.', { ok: 'Delete', danger: true })) await opts.remove(n);
+    if (r?.action === 'delete') await deleteNote(n);
     draw();
   };
   await draw();
@@ -120,7 +133,7 @@ export async function hostNotes(gameId, { team, tournament }) {
       await appendEvent(gameId, 'note', { text, author, period: at.period, gameClock: at.gameClock, phase: at.phase });
     },
     edit: (n, text) => amendEvent(n, { text }),
-    remove: (n) => voidEvent(n),
+    remove: true,
   });
 }
 

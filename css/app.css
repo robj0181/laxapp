@@ -606,3 +606,7 @@ td.amber { color: var(--warn); font-weight: 700; }
 .view-notes h3 { margin: 0; font-size: 16px; }
 .section-row { align-items: center; margin-top: 12px; }
 .section-row .section-title { margin: 0; }
+.note-item { gap: 8px; }
+.note-tap { all: unset; display: flex; flex: 1; min-width: 0; cursor: pointer; }
+.note-tap:focus-visible { outline: 3px solid var(--focus); border-radius: 8px; }
+.note-del { flex: none; min-height: 40px; padding: 6px 12px; color: var(--bad); border-color: var(--bad); }

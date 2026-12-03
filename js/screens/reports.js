@@ -13,7 +13,8 @@ import {
 } from '../report.js';
 import { shareCsv, shareFile, reportImage, reportPdf, safeName, chartColor } from '../export.js';
 import { gameLabel } from './common.js';
-import { notesList, notesOf, noteWhen } from './notes.js';
+import { notesList, notesOf, noteWhen, deleteNote } from './notes.js';
+import { refresh } from '../app.js';
 
 // ---------------------------------------------------------------- list
 async function listView() {
@@ -255,7 +256,8 @@ export async function gameView(gid, tab, src = LOCAL_SOURCE) {
     };
     // Images and PDFs: wrap long notes onto extra rows so the page stays readable.
     imgTable = { ...table, rows: table.rows.flatMap((r) => wrapText(r.cells[2], 64).map((line, i) => ({ id: `${r.id}:${i}`, cells: i ? ['', '', line] : [r.cells[0], r.cells[1], line] }))) };
-    body = [notesList(notes, t, { empty: 'No notes for this game.' })];
+    // Only the host phone (its own database) can delete notes; viewers can't.
+    body = [notesList(notes, t, { empty: 'No notes for this game.', onDelete: src === LOCAL_SOURCE ? async (n) => { if (await deleteNote(n)) refresh(); } : null })];
   } else {
     label = 'Stats';
     teamTable = teamStatsByPeriod({ events: res.events, periods, periodLabels, draw: r.draw, customs: r.customs, shownPlays: r.team.defaults.keyPlays });

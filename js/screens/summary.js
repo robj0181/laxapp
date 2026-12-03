@@ -16,7 +16,7 @@ import { jersey, gameLabel, confirmAndResetGame } from './common.js';
 import { go } from '../app.js';
 import { getShare } from '../share.js';
 import { confirmDeleteCloud, openShareSheet } from './sharing.js';
-import { hostNotes, notesList, notesOf } from './notes.js';
+import { hostNotes, notesList, notesOf, deleteNote } from './notes.js';
 
 /** Everything the Summary (and later the reports) need for one game. */
 export async function gameResult(gameId) {
@@ -150,7 +150,11 @@ export async function render({ params }) {
       h('a.btn.grow', { href: `#/live/${game.id}` }, 'Game screen and event log')),
     h('div.row.between.section-row', h('h3.section-title', 'Game notes'),
       h('button.btn', { type: 'button', onclick: async () => { await hostNotes(game.id, { team, tournament }); refresh(); } }, 'Add or edit')),
-    notesList(notesOf(r.events), tournament, { empty: 'No notes for this game.' }),
+    notesList(notesOf(r.events), tournament, {
+      empty: 'No notes for this game.',
+      onTap: async () => { await hostNotes(game.id, { team, tournament }); refresh(); },
+      onDelete: async (n) => { if (await deleteNote(n)) refresh(); },
+    }),
 
     share ? h('div.card.stack', { style: { marginTop: '12px' } },
       h('strong', 'Shared with viewer phones'),

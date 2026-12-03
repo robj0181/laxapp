@@ -184,7 +184,14 @@ with sync_playwright() as p:
     QUIET['net'] = False
     check(wait_for(lambda: any('no signal' in n for n in host.evaluate(host_notes, gid)), timeout=30), 'offline viewer note reaches the host once signal returns')
     # host deletes the viewer's note: gone for everyone
-    nid = host.evaluate('''async (gid) => { const ev = await import('./js/events.js'); const n = ev.resolveEvents(await ev.getGameEvents(gid)).find(e => e.kind === 'note' && e.text.includes('#22')); await ev.voidEvent(n); return n.id; }''', gid)
+    check(view.locator('.note-del').count() == 0, 'viewers have no Delete button on notes')
+    host.evaluate("document.getElementById('toast-host').replaceChildren()")
+    host.click('button.notes-btn'); host.wait_for_selector('.sheet .note-item:has-text("#22")')
+    check(host.locator('.sheet .note-del').count() >= 3, 'host sees Delete on every note, including viewers’ notes')
+    host.click('.sheet .note-item:has-text("#22") .note-del')
+    host.click('.sheet button.danger:has-text("Delete") >> nth=-1')
+    host.wait_for_function("!document.querySelector('.sheet') || !document.querySelector('.sheet').innerText.includes('#22')")
+    host.click('.sheet-close')
     check(wait_for(lambda: '#22' not in view.inner_text('.view-notes')), 'note deleted by the host disappears on the viewer')
 
     # ---- viewer reports
@@ -194,6 +201,9 @@ with sync_playwright() as p:
     check('rolled an ankle' in view.inner_text('.notes-list') and 'no signal' in view.inner_text('.notes-list'), 'viewer game report has a Notes tab')
     host.goto(URL + f'#/report/g/{gid}/notes'); host.wait_for_selector('.notes-list')
     check('Kelly' in host.inner_text('.notes-list') and '#22' not in host.inner_text('.notes-list'), 'host Notes tab lists notes from every coach')
+    check(host.locator('.notes-list .note-del').count() == 2, 'host can delete notes from the report too')
+    host.goto(URL + f'#/summary/{gid}'); host.wait_for_selector('.notes-list')
+    check(host.locator('.notes-list .note-del').count() == 2, 'host can delete notes from the Summary')
     if SHOTS: host.screenshot(path=os.path.join(SHOTS, 's2_host_notes_report.png'))
     host.goto(URL + f'#/live/{gid}'); host.wait_for_selector('.ftile')
     view.goto(URL + f'#/view/r/{gid}/stats'); view.wait_for_selector('.team-stats, .report-table')
