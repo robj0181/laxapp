@@ -14,7 +14,7 @@ import * as game from './screens/game.js';
 import * as live from './screens/live.js';
 import * as summary from './screens/summary.js';
 
-export const APP_VERSION = '0.5.2';
+export const APP_VERSION = '0.5.3';
 
 const ROUTES = {
   '': home,

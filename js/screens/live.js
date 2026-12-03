@@ -343,7 +343,7 @@ function fieldTile(slot, id, queuedIds) {
     const col = slot === 'G' ? 'goalie' : shiftColor(pt.shiftLen, c.team.defaults.rotation);
     timer.className = `ft-timer ${col}`;
     el.classList.toggle('overdue', col === 'red');
-    total.textContent = slot === 'G' ? `${mmss(pt.goalieNow)} in goal` : `${mmss(pt.fieldNow)} total`;
+    total.textContent = `${mmss(pt.fieldNow + pt.goalieNow)} total`; // field and goal time together
     total.classList.toggle('over', pt.flag === 'ahead'); // well over their fair share
     ahead.textContent = pt.flag === 'ahead' ? ` +${mmss(-pt.deficit)}` : pt.flag === 'amber' || pt.flag === 'red' ? ` −${mmss(pt.deficit)}` : '';
     ahead.className = `ft-ahead ${pt.flag || ''}`;
@@ -373,7 +373,7 @@ function benchTile(id, queuedIds) {
     const pt = s.players.get(id);
     if (!pt) return;
     rest.textContent = pt.restLen == null ? 'Not in yet' : `Rest ${mmss(pt.restLen)}`;
-    total.textContent = `${mmss(pt.fieldNow)} total${pt.goalieNow ? ` · ${mmss(pt.goalieNow)} G` : ''}`;
+    total.textContent = `${mmss(pt.fieldNow + pt.goalieNow)} total`;
     total.classList.toggle('over', pt.flag === 'ahead'); // well over their fair share
     badge.textContent = pt.flag === 'red' || pt.flag === 'amber' ? `−${mmss(pt.deficit)}` : pt.flag === 'ahead' ? `+${mmss(-pt.deficit)}` : '';
     badge.className = `bt-badge ${pt.flag || ''}`;
@@ -829,11 +829,11 @@ function minutesTable(s) {
     return t && (t.fieldNow || t.goalieNow || t.availableNow);
   });
   return h('div.table-wrap', h('table.snap-table',
-    h('thead', h('tr', ['#', 'Player', 'Field', 'In goal', 'vs par'].map((x) => h('th', x)))),
+    h('thead', h('tr', ['#', 'Player', 'Time', 'vs par'].map((x) => h('th', x)))),
     h('tbody', rows.map((p) => {
       const t = s.players.get(p.id);
       return h('tr',
-        h('td', p.jersey || ''), h('td', displayName(p)), h('td.mono', mmss(t.fieldNow)), h('td.mono', t.goalieNow ? mmss(t.goalieNow) : ''),
+        h('td', p.jersey || ''), h('td', displayName(p)), h('td.mono', mmss(t.fieldNow + t.goalieNow)),
         h('td.mono', { class: t.flag || '' }, t.par == null ? '—' : `${t.deficit > 0 ? '−' : '+'}${mmss(Math.abs(t.deficit))}`));
     }))));
 }
@@ -996,7 +996,7 @@ async function playerSheet(id) {
   const s = compute();
   const pt = s.players.get(id);
   const r = await sheet(`${jersey(p)} ${displayName(p)}`, (close) => [
-    h('div.small.muted', `Field ${mmss(pt.fieldNow)} · Goal ${mmss(pt.goalieNow)} · ${pt.shifts.length + (pt.slot ? 1 : 0)} shifts`),
+    h('div.small.muted', `${mmss(pt.fieldNow + pt.goalieNow)} played · ${pt.shifts.length + (pt.slot ? 1 : 0)} shifts`),
     pt.availableNow
       ? h('button.btn.danger.block', { type: 'button', onclick: () => close('out') }, 'Mark out (injured / left)')
       : h('button.btn.primary.block', { type: 'button', onclick: () => close('in') }, 'Mark available again'),

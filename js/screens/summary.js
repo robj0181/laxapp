@@ -56,27 +56,24 @@ export async function render({ params }) {
   const rows = players
     .map((p) => ({ p, t: state.players.get(p.id), st: stats.players.get(p.id) || {} }))
     .filter(({ t, st }) => t && (t.fieldNow || t.goalieNow || t.availableNow || st.goals || st.assists));
-  const fieldShifts = (t) => t.shifts.filter((x) => !x.goalie);
+  // Field and goal time are reported together as one playing time.
+  const allShifts = (t) => t.shifts;
+  const timeOf = (t) => t.fieldNow + t.goalieNow;
   const pm = (v) => (!v ? '0' : v > 0 ? `+${v}` : `−${-v}`);
   const n = (v) => (v ? String(v) : '');
 
-  // Bottom line: team totals (field and goal minutes, shifts, stats).
+  // Bottom line: team totals (minutes, shifts, stats).
   const sum = (f) => rows.reduce((a, r) => a + (f(r) || 0), 0);
   const totalRow = () => {
-    const fieldMin = sum(({ t }) => t.fieldNow);
-    const goalMin = sum(({ t }) => t.goalieNow);
-    const shiftsN = sum(({ t }) => fieldShifts(t).length);
-    const longest = rows.reduce((m, { t }) => Math.max(m, ...fieldShifts(t).map((x) => x.end - x.start), 0), 0);
+    const totalMin = sum(({ t }) => timeOf(t));
+    const shiftsN = sum(({ t }) => allShifts(t).length);
     const fw = sum(({ st }) => st.foWon);
     const fl = sum(({ st }) => st.foLost);
     return h('tr.total-row',
       h('td', ''),
       h('th.sticky.pcell', { scope: 'row' }, 'Total'),
-      h('td.mono', mmss(fieldMin)),
-      h('td.mono', goalMin ? mmss(goalMin) : ''),
+      h('td.mono', mmss(totalMin)),
       h('td.mono', n(shiftsN)),
-      h('td.mono', shiftsN ? mmss(fieldMin / shiftsN) : ''),
-      h('td.mono', longest ? mmss(longest) : ''),
       h('td.mono', ''),
       h('td.mono', (() => { const o = sum(({ p }) => owedNext[p.id]); return o ? mmss(o) : ''; })()),
       h('td.mono', n(sum(({ st }) => st.goals))), h('td.mono', n(sum(({ st }) => st.assists))), h('td.mono', n(sum(({ st }) => st.points))),
@@ -88,7 +85,7 @@ export async function render({ params }) {
       h('td.mono', ''));
   };
 
-  const head = ['#', 'Player', 'Field', 'Goal', 'Shifts', 'Avg', 'Long', 'vs par', 'Owed next',
+  const head = ['#', 'Player', 'Time', 'Shifts', 'vs par', 'Owed next',
     'G', 'A', 'Pts', 'Sh', draw ? 'Draw W-L' : 'FO W-L', 'GB', 'TA', 'CT', 'TO', 'Sv', ...customs.map((c) => c.label), '+/−'];
 
   return h('div',
@@ -114,18 +111,13 @@ export async function render({ params }) {
     h('div.grid-wrap', h('table.plan.summary-table',
       h('thead', h('tr', head.map((x, i) => h(i === 1 ? 'th.sticky' : 'th', x)))),
       h('tbody', rows.map(({ p, t, st }) => {
-        const fs = fieldShifts(t);
-        const avg = fs.length ? t.fieldNow / fs.length : 0;
-        const longest = fs.reduce((m, x) => Math.max(m, x.end - x.start), 0);
+        const fs = allShifts(t);
         const vs = t.par == null ? '—' : `${t.deficit > 0 ? '−' : '+'}${mmss(Math.abs(t.deficit))}`;
         return h('tr',
           h('td', p.jersey || ''),
           h('th.sticky.pcell', { scope: 'row' }, displayName(p)),
-          h('td.mono', mmss(t.fieldNow)),
-          h('td.mono', t.goalieNow ? mmss(t.goalieNow) : ''),
+          h('td.mono', mmss(timeOf(t))),
           h('td.mono', n(fs.length)),
-          h('td.mono', fs.length ? mmss(avg) : ''),
-          h('td.mono', fs.length ? mmss(longest) : ''),
           h('td.mono', { class: t.flag === 'red' || t.flag === 'amber' ? t.flag : '' }, vs),
           h('td.mono', owedNext[p.id] ? h('b', mmss(owedNext[p.id])) : ''),
           h('td.mono', n(st.goals)), h('td.mono', n(st.assists)), h('td.mono', n(st.points)), h('td.mono', n(st.shots)),
@@ -134,7 +126,7 @@ export async function render({ params }) {
           customs.map((c) => h('td.mono', n(st.custom?.[c.id]))),
           h('td.mono', pm(st.plusMinus)));
       }), totalRow()))),
-    h('p.small.muted', 'vs par: field time against each player’s fair share at the final horn (− behind, + ahead). Owed next: the shortfall carried into the next game of this tournament, where it raises that player’s par and moves them up in lineup suggestions. Goalies aren’t judged on par.'),
+    h('p.small.muted', 'Time: minutes played, on the field and in goal together. vs par: field time against each player’s fair share at the final horn (− behind, + ahead). Owed next: the shortfall carried into the next game of this tournament, where it raises that player’s par and moves them up in lineup suggestions. Goalies aren’t judged on par.'),
 
     h('div.row', { style: { marginTop: '12px' } },
       h('a.btn.grow', { href: `#/t/${tournament.id}/games` }, 'Tournament'),
