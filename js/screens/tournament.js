@@ -485,7 +485,7 @@ function settingsTab({ tournament, games, lineups }) {
         field('Players on field (incl. goalie)', num('playersOnField', 3, 12)),
         field('Number of periods', num('periods', 1, 6))),
       field('Length of each period', h('input', {
-        type: 'text', inputmode: 'numeric', value: mmss(fs.periodLengthSec),
+        type: 'text', inputmode: 'numeric', 'data-time': '1', value: mmss(fs.periodLengthSec),
         onchange: async (e) => {
           const v = parseMmss(e.target.value);
           if (!Number.isFinite(v) || v < 60) { e.target.value = mmss(fs.periodLengthSec); toast('Enter a time like 17:00.'); return; }
@@ -497,7 +497,7 @@ function settingsTab({ tournament, games, lineups }) {
       field('Clock', segmented([{ value: 'running', label: 'Running' }, { value: 'stop', label: 'Stop-clock' }], fs.clockMode, async (v) => { fs.clockMode = v; await save(); }, { name: 'Clock' })),
       toggle('Shot clock panel', fs.shotClockOn, async (v) => { fs.shotClockOn = v; await save(true); }),
       fs.shotClockOn ? field('Shot clock length', h('input', {
-        type: 'text', inputmode: 'numeric', value: mmss(fs.shotClockSec),
+        type: 'text', inputmode: 'numeric', 'data-time': '1', value: mmss(fs.shotClockSec),
         onchange: async (e) => { const v = parseMmss(e.target.value); if (Number.isFinite(v) && v >= 5) { fs.shotClockSec = v; await save(); } else e.target.value = mmss(fs.shotClockSec); },
       })) : null,
       field('Restart stat', segmented([{ value: 'Faceoff', label: 'Faceoff' }, { value: 'Draw', label: 'Draw' }], fs.restartLabel, async (v) => { fs.restartLabel = v; await save(); }, { name: 'Restart stat' })),

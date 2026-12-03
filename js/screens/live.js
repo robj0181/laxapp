@@ -565,7 +565,7 @@ async function editStat(e) {
     ...c.players.map((p) => h('option', { value: p.id, selected: p.id === sel }, `${jersey(p)} ${displayName(p)}`)),
   ];
   const r = await sheet(`Fix: ${describeStat(e)}`, (close) => {
-    const t = h('input', { type: 'text', inputmode: 'numeric', value: mmss(e.gameClock), 'data-noautofocus': '' });
+    const t = h('input', { type: 'text', inputmode: 'numeric', 'data-time': '1', value: mmss(e.gameClock), 'data-noautofocus': '' });
     const who = e.type === 'oppGoal' ? null : h('select', { value: e.playerId || '' }, opts(e.playerId, false));
     const ast = e.type === 'goal' ? h('select', { value: assist ? assist.playerId : '' }, opts(assist?.playerId, true)) : null;
     return [
@@ -1021,7 +1021,7 @@ function clockSheet() {
   const s = compute();
   if (s.clock.phase !== 'live') return;
   return sheet('Game clock', (close) => {
-    const input = h('input', { type: 'text', inputmode: 'numeric', placeholder: mmss(Math.ceil(s.clock.remaining)), 'data-noautofocus': '' });
+    const input = h('input', { type: 'text', inputmode: 'numeric', 'data-time': '1', placeholder: mmss(Math.ceil(s.clock.remaining)), 'data-noautofocus': '' });
     const set = async (value) => {
       const st = compute();
       await write('clock', { type: 'sync', period: st.clock.period, gameClock: r1(Math.max(0, Math.min(c.L, value))) });
@@ -1110,7 +1110,7 @@ async function eventLog() {
 async function editSub(e) {
   const c = ctx;
   const r = await sheet(`Edit sub · ${periodLabel(e.period)}`, (close) => {
-    const t = h('input', { type: 'text', inputmode: 'numeric', value: mmss(e.gameClock), 'data-noautofocus': '' });
+    const t = h('input', { type: 'text', inputmode: 'numeric', 'data-time': '1', value: mmss(e.gameClock), 'data-noautofocus': '' });
     const who = h('select', { value: e.playerIn }, c.players.map((p) => h('option', { value: p.id }, `${jersey(p)} ${displayName(p)}`)));
     return [
       field('Game clock when it happened', t),

@@ -5,6 +5,7 @@ import { getDeviceId } from './events.js';
 import { getTeam } from './data.js';
 import { applyTheme } from './theme.js';
 import { h, clear, toast } from './ui.js';
+import { digitsToMmss } from './format.js';
 import * as home from './screens/home.js';
 import * as settings from './screens/settings.js';
 import * as roster from './screens/roster.js';
@@ -71,6 +72,25 @@ export function go(hash) {
   if (location.hash === hash) refresh();
   else location.hash = hash;
 }
+
+// Time boxes (minutes:seconds): the number pad has no ":" key, so digits fill
+// from the right (5-3-0 -> 5:30). Tapping a box selects it to type over.
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (!(el instanceof HTMLInputElement) || !el.dataset.time) return;
+  let v = el.value;
+  // The first digit typed after tapping starts a new time, even if the old one wasn't selected yet.
+  if (el.dataset.fresh && v.startsWith(el.dataset.fresh) && v.length > el.dataset.fresh.length) v = v.slice(el.dataset.fresh.length);
+  delete el.dataset.fresh;
+  el.value = digitsToMmss(v);
+});
+document.addEventListener('focusin', (e) => {
+  const el = e.target;
+  if (!(el instanceof HTMLInputElement) || !el.dataset.time) return;
+  el.dataset.fresh = el.value;
+  try { el.select(); } catch { /* ignore */ }
+  setTimeout(() => { try { el.select(); } catch { /* ignore */ } }, 0);
+});
 
 window.addEventListener('hashchange', () => { render().then(() => window.scrollTo(0, 0)); });
 

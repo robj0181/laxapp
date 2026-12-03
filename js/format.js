@@ -8,6 +8,18 @@ export function mmss(sec) {
   return neg ? `−${out}` : out;
 }
 
+/**
+ * Digits typed on the iPhone number pad (which has no ":" key) shown as
+ * minutes:seconds, filling from the right like a microwave:
+ * "5" -> "0:05", "53" -> "0:53", "530" -> "5:30", "1700" -> "17:00".
+ */
+export function digitsToMmss(text) {
+  const d = String(text).replace(/\D/g, '').replace(/^0+(?=\d)/, '').slice(-4);
+  if (!d) return '';
+  const p = d.padStart(3, '0');
+  return `${+p.slice(0, -2)}:${p.slice(-2)}`;
+}
+
 /** "2:05" or "2" (minutes) -> seconds. Returns NaN if unreadable. */
 export function parseMmss(text) {
   const t = String(text).trim();

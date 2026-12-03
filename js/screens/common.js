@@ -40,7 +40,7 @@ export function editGameSheet(tournament, game) {
     const opp = h('input', { type: 'text', value: draft.opponent, placeholder: 'Opponent', maxlength: 40, autocomplete: 'off', autocapitalize: 'words' });
     const start = h('input', { type: 'datetime-local', value: draft.startTime || '', 'data-noautofocus': '' });
     const fld = h('input', { type: 'text', value: draft.field || '', placeholder: 'e.g. Field 3', maxlength: 30, autocomplete: 'off', 'data-noautofocus': '' });
-    const len = h('input', { type: 'text', inputmode: 'numeric', value: mmss(draft.periodLengthSec), 'data-noautofocus': '' });
+    const len = h('input', { type: 'text', inputmode: 'numeric', 'data-time': '1', value: mmss(draft.periodLengthSec), 'data-noautofocus': '' });
     const msg = h('div');
     return [
       field('Opponent', opp),
@@ -130,7 +130,7 @@ export function playerPickerSheet({ title, slot, lineup, players, isAvailable, p
 /** Edit owed time (mm:ss). Resolves with seconds, 0 to clear, or undefined. */
 export function owedSheet(name, seconds) {
   return sheet(`Owed time: ${name}`, (close) => {
-    const input = h('input', { type: 'text', inputmode: 'numeric', value: mmss(seconds) });
+    const input = h('input', { type: 'text', inputmode: 'numeric', 'data-time': '1', value: mmss(seconds) });
     return [
       field('Owed (min:sec)', input, 'Added to this player’s par in the next game so they can catch up. Resets with each new tournament.'),
       h('div.row.between',

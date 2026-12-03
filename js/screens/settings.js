@@ -216,7 +216,7 @@ function formatSection(team, save) {
     },
   });
   const time = (key, { min = 1, max = 60 * 60 } = {}) => h('input', {
-    type: 'text', inputmode: 'numeric', value: mmss(f[key]),
+    type: 'text', inputmode: 'numeric', 'data-time': '1', value: mmss(f[key]),
     onchange: async (e) => {
       const v = parseMmss(e.target.value);
       if (!Number.isFinite(v) || v < min || v > max) { e.target.value = mmss(f[key]); toast('Enter a time like 17:00.'); return; }
@@ -261,7 +261,7 @@ function timeSection(team, save) {
     },
   });
   const time = (obj, key, check) => h('input', {
-    type: 'text', inputmode: 'numeric', value: mmss(obj[key]),
+    type: 'text', inputmode: 'numeric', 'data-time': '1', value: mmss(obj[key]),
     onchange: async (e) => {
       const v = parseMmss(e.target.value);
       const err = !Number.isFinite(v) ? 'Enter a time like 3:00.' : check ? check(v) : null;
