@@ -199,3 +199,19 @@ export async function setPeriodPosition(gameId, player, period, pos, { periods, 
   const existing = await db.get('rosterEntries', entryId(gameId, player.id));
   return setRosterEntry(gameId, player.id, periodPositionChanges(existing, period, pos, { periods, player, format }));
 }
+
+/**
+ * Clear a game so it can be played again from the start. The log stays
+ * append-only: every event still in effect gets a `void` correction, so the
+ * game reads as never started (and a backup taken before still has it all).
+ * The plan (lineups, positions, availability) is kept.
+ */
+export async function resetGame(gameId) {
+  const { getGameEvents, resolveEvents, voidEvent } = await import('./events.js');
+  const live = resolveEvents(await getGameEvents(gameId));
+  for (const e of live) await voidEvent(e);
+  await clearQueue(gameId);
+  const game = await db.get('games', gameId);
+  if (game) await saveGame({ ...game, status: 'planned' });
+  return live.length;
+}

@@ -11,7 +11,8 @@ import { tournamentOwed } from '../owed.js';
 import { mmss } from '../format.js';
 import { shareBackup } from '../backup.js';
 import { refresh } from '../app.js';
-import { jersey, gameLabel } from './common.js';
+import { jersey, gameLabel, confirmAndResetGame } from './common.js';
+import { go } from '../app.js';
 
 /** Everything the Summary (and later the reports) need for one game. */
 export async function gameResult(gameId) {
@@ -59,6 +60,34 @@ export async function render({ params }) {
   const pm = (v) => (!v ? '0' : v > 0 ? `+${v}` : `−${-v}`);
   const n = (v) => (v ? String(v) : '');
 
+  // Bottom line: team totals (field and goal minutes, shifts, stats).
+  const sum = (f) => rows.reduce((a, r) => a + (f(r) || 0), 0);
+  const totalRow = () => {
+    const fieldMin = sum(({ t }) => t.fieldNow);
+    const goalMin = sum(({ t }) => t.goalieNow);
+    const shiftsN = sum(({ t }) => fieldShifts(t).length);
+    const longest = rows.reduce((m, { t }) => Math.max(m, ...fieldShifts(t).map((x) => x.end - x.start), 0), 0);
+    const fw = sum(({ st }) => st.foWon);
+    const fl = sum(({ st }) => st.foLost);
+    return h('tr.total-row',
+      h('td', ''),
+      h('th.sticky.pcell', { scope: 'row' }, 'Total'),
+      h('td.mono', mmss(fieldMin)),
+      h('td.mono', goalMin ? mmss(goalMin) : ''),
+      h('td.mono', n(shiftsN)),
+      h('td.mono', shiftsN ? mmss(fieldMin / shiftsN) : ''),
+      h('td.mono', longest ? mmss(longest) : ''),
+      h('td.mono', ''),
+      h('td.mono', (() => { const o = sum(({ p }) => owedNext[p.id]); return o ? mmss(o) : ''; })()),
+      h('td.mono', n(sum(({ st }) => st.goals))), h('td.mono', n(sum(({ st }) => st.assists))), h('td.mono', n(sum(({ st }) => st.points))),
+      h('td.mono', n(sum(({ st }) => st.shots))),
+      h('td.mono', fw || fl ? `${fw}-${fl}` : ''),
+      h('td.mono', n(sum(({ st }) => st.gb))), h('td.mono', n(sum(({ st }) => st.takeaway))), h('td.mono', n(sum(({ st }) => st.causedTO))),
+      h('td.mono', n(sum(({ st }) => st.turnover))), h('td.mono', n(sum(({ st }) => st.save))),
+      customs.map((c) => h('td.mono', n(sum(({ st }) => st.custom?.[c.id])))),
+      h('td.mono', ''));
+  };
+
   const head = ['#', 'Player', 'Field', 'Goal', 'Shifts', 'Avg', 'Long', 'vs par', 'Owed next',
     'G', 'A', 'Pts', 'Sh', draw ? 'Draw W-L' : 'FO W-L', 'GB', 'TA', 'CT', 'TO', 'Sv', ...customs.map((c) => c.label), '+/−'];
 
@@ -104,7 +133,7 @@ export async function render({ params }) {
           h('td.mono', n(st.gb)), h('td.mono', n(st.takeaway)), h('td.mono', n(st.causedTO)), h('td.mono', n(st.turnover)), h('td.mono', n(st.save)),
           customs.map((c) => h('td.mono', n(st.custom?.[c.id]))),
           h('td.mono', pm(st.plusMinus)));
-      })))),
+      }), totalRow()))),
     h('p.small.muted', 'vs par: field time against each player’s fair share at the final horn (− behind, + ahead). Owed next: the shortfall carried into the next game of this tournament, where it raises that player’s par and moves them up in lineup suggestions. Goalies aren’t judged on par.'),
 
     h('div.row', { style: { marginTop: '12px' } },
@@ -112,6 +141,14 @@ export async function render({ params }) {
       nextGame ? h('a.btn.primary.grow', { href: `#/g/${nextGame.id}` }, `Next: ${gameLabel(nextGame, gi + 1)}`) : null),
     h('div.row', { style: { marginTop: '8px' } },
       h('a.btn.grow', { href: `#/live/${game.id}` }, 'Game screen and event log')),
+    h('div.danger-zone',
+      h('button.btn.danger.block', {
+        type: 'button',
+        onclick: async () => {
+          if (await confirmAndResetGame(game, gameLabel(game, gi))) { toast('Game reset.'); go(`#/live/${game.id}`); }
+        },
+      }, 'Reset game…'),
+      h('p.small.muted', 'Clears this game’s record so it can be started over. Asks twice.')),
     h('p.small.muted', 'Sharing and CSV export come with Reports (step 6).'),
   );
 }

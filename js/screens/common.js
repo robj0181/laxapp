@@ -136,3 +136,31 @@ export function owedSheet(name, seconds) {
     ];
   });
 }
+
+/**
+ * Reset a game, with two separate confirmations (and a backup offer) so it
+ * can't happen by accident. Resolves true if the game was reset.
+ */
+export async function confirmAndResetGame(game, label) {
+  const { sheet: openSheet } = await import('../ui.js');
+  const { resetGame } = await import('../data.js');
+  const { shareBackup } = await import('../backup.js');
+  const step1 = await openSheet('Reset this game?', (close) => [
+    h('p.sheet-msg', `This clears everything recorded in ${label}: the clock, every sub, goal and play, and all minutes. The game goes back to "not started" so you can start it over. The lineup plan is kept.`),
+    h('div.warnbox', 'Owed time for later games is recalculated without this game.'),
+    h('button.btn.block', { type: 'button', onclick: async () => { try { await shareBackup(); } catch { /* cancelled */ } } }, 'Back up first (recommended)'),
+    h('div.row.between',
+      h('button.btn', { type: 'button', onclick: () => close(false) }, 'Cancel'),
+      h('button.btn.danger', { type: 'button', onclick: () => close(true) }, 'Continue…')),
+  ]);
+  if (!step1) return false;
+  const step2 = await openSheet('Are you sure?', (close) => [
+    h('p.sheet-msg', h('strong', `Reset ${label}?`), ' The app can’t bring this game’s record back afterwards (only a backup can).'),
+    h('div.row.between',
+      h('button.btn.primary', { type: 'button', onclick: () => close(false) }, 'No, keep it'),
+      h('button.btn.danger', { type: 'button', onclick: () => close(true) }, 'Yes, reset the game')),
+  ]);
+  if (!step2) return false;
+  await resetGame(game.id);
+  return true;
+}

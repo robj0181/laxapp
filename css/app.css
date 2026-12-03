@@ -510,3 +510,20 @@ td.amber { color: var(--warn); font-weight: 700; }
 .summary-table td.amber { color: var(--warn); font-weight: 800; }
 .snap-table td, .snap-table th { padding: 7px 8px; }
 .snap-table td.ahead { color: #6b7280; }
+
+/* Sheet close button: labelled so it's obvious */
+.sheet-close { min-height: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); font-weight: 700; font-size: 15px; cursor: pointer; flex: none; }
+.sheet-head h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 8px; }
+.summary-table tr.total-row td, .summary-table tr.total-row th { border-top: 2px solid var(--text); font-weight: 900; background: var(--surface-2); }
+.danger-zone { margin-top: 24px; padding-top: 14px; border-top: 1px dashed var(--line); }
+
+/* Period alert pop-up */
+.period-alert {
+  position: fixed; z-index: 80; left: 12px; right: 12px; top: calc(70px + env(safe-area-inset-top));
+  max-width: 560px; margin: 0 auto; display: flex; align-items: center; gap: 12px;
+  padding: 18px 18px; border-radius: 18px; background: var(--bad); color: #fff;
+  box-shadow: 0 10px 40px rgba(0,0,0,.4); animation: down .2s ease-out, alertpulse 1s ease-in-out 3;
+}
+.pa-text { flex: 1; font-size: 26px; font-weight: 900; }
+.pa-ok { min-width: 76px; min-height: 56px; border: 0; border-radius: 12px; background: #fff; color: #111; font-size: 20px; font-weight: 900; cursor: pointer; }
+@keyframes alertpulse { 50% { transform: scale(1.03); } }

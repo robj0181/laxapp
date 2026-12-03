@@ -79,6 +79,7 @@ export function defaultTeam() {
       },
       flags: { behindPct: 80, wellBehindPct: 60, aheadPct: 120, offUntilSec: 5 * 60 },
       rotation: { amberSec: 3 * 60, redSec: 6 * 60 },
+      alerts: { periodLeftSec: 2 * 60, vibrate: true }, // pop-up when this much is left in a period (0 = off)
       keyPlays: KEY_PLAYS.map((k) => k.id), // visible buttons
       customPlays: [],          // {id, label}
     },
@@ -106,6 +107,7 @@ export function withTeamDefaults(team) {
       },
       flags: { ...base.defaults.flags, ...(team.defaults?.flags || {}) },
       rotation: { ...base.defaults.rotation, ...(team.defaults?.rotation || {}) },
+      alerts: { ...base.defaults.alerts, ...(team.defaults?.alerts || {}) },
     },
   };
 }

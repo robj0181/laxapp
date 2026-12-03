@@ -18,7 +18,7 @@ import {
 import { mmss, parseMmss } from '../format.js';
 import { uuid } from '../ids.js';
 import { go } from '../app.js';
-import { jersey, gameLabel, posBadge, playerPickerSheet } from './common.js';
+import { jersey, gameLabel, posBadge, playerPickerSheet, confirmAndResetGame } from './common.js';
 
 let ctx = null;
 
@@ -116,6 +116,7 @@ function tick() {
     endPeriod(s, false).finally(() => { if (ctx) ctx.ending = false; });
     return;
   }
+  periodAlert(s);
   const key = structureKey(s);
   const touchedRecently = Date.now() - ctx.lastTouch < 700;
   const stale = Date.now() - ctx.lastBuild > 30000;
@@ -816,6 +817,7 @@ function finalView() {
     h('div.card.center', { style: { marginTop: '8px' } }, h('div.small.muted', 'Final'), h('div.final-score', `${sc.us}–${sc.them}`)),
     h('button.btn.primary.block.go-big', { type: 'button', onclick: open }, 'Open the game Summary'),
     h('button.btn.block', { type: 'button', style: { marginTop: '10px' }, onclick: eventLog }, 'Event log (fix subs, goals, plays)'),
+    h('div.danger-zone', h('button.btn.danger.block', { type: 'button', onclick: resetThisGame }, 'Reset game…'))
   );
 }
 
@@ -1050,9 +1052,11 @@ async function menu() {
     s.clock.phase === 'live' ? h('button.btn.block', { type: 'button', onclick: () => close('end') }, `End ${periodLabel(s.clock.period)} now`) : null,
     c.fs.shotClockOn ? h('button.btn.block', { type: 'button', onclick: () => close('shot') }, c.shotHidden ? 'Show shot clock' : 'Hide shot clock') : null,
     h('a.btn.block', { href: `#/g/${c.game.id}` }, 'Game setup (plan next period)'),
+    s.clock.phase !== 'pre' ? h('button.btn.danger.block', { type: 'button', onclick: () => close('reset') }, 'Reset game…') : null,
     h('p.small.muted', c.wakeLockOk === false ? 'This phone didn’t allow keeping the screen awake; set Auto-Lock to Never in iPhone Settings during games.' : 'The screen stays awake on this page.'),
   ]);
   if (r === 'log') eventLog();
+  if (r === 'reset') resetThisGame();
   if (r === 'plays') { c.keyPlaysHidden = !c.keyPlaysHidden; writePref('keyPlaysHidden', c.keyPlaysHidden); build(); }
   if (r === 'shot') { c.shotHidden = !c.shotHidden; writePref('shotHidden', c.shotHidden); build(); }
   if (r === 'end' && await confirmSheet(`End ${periodLabel(s.clock.period)}?`, 'Use this if the horn went before the app’s clock reached 0:00. The clock is set to 0:00 and every shift closes.', { ok: 'End period' })) {
@@ -1082,6 +1086,7 @@ async function eventLog() {
     h('div.grow', h('div', describe(e)), e.amended ? h('div.small.muted', 'edited') : null),
     ['sub', 'stat'].includes(e.kind) ? h('span.small.muted', 'Edit') : null))) : h('p.muted', 'No events yet.'),
     h('p.small.muted', 'Tap a sub, goal or play to change its time or player, or delete it. Everything recalculates immediately.'),
+    h('button.btn.primary.block', { type: 'button', onclick: () => close() }, 'Close'),
   ]);
   if (r && r.kind === 'sub') editSub(r);
   if (r && r.kind === 'stat') editStat(r);
@@ -1117,6 +1122,67 @@ async function editSub(e) {
     if (Object.keys(changes).length) await amendEvent(e, changes);
   }
   await reload();
+}
+
+async function resetThisGame() {
+  const c = ctx;
+  if (!c) return;
+  if (await confirmAndResetGame(c.game, gameLabel(c.game, c.gi))) {
+    c.goingToSummary = false;
+    c.game = { ...c.game, status: 'planned' };
+    await reload();
+    toast('Game reset. Tap Start at the horn to play it again.');
+  }
+}
+
+// ---------------------------------------------------------------- period alert
+
+/**
+ * Pop-up (and vibration where the phone allows it) when the set amount of
+ * time is left in a period, once per period. It only fires as the clock
+ * crosses the mark, not when the app is reopened later in the period.
+ */
+function periodAlert(s) {
+  const c = ctx;
+  const a = c.team.defaults.alerts || {};
+  const at = a.periodLeftSec || 0;
+  if (!at || s.clock.phase !== 'live') return;
+  const left = s.clock.remaining;
+  const key = `alert:${c.game.id}:${s.clock.period}`;
+  if (left > at || left <= 0 || left < at - 10) return;
+  if (c.alerted?.[key] || readPref(key, false)) return;
+  c.alerted = { ...(c.alerted || {}), [key]: true };
+  writePref(key, true);
+  showAlert(`${mmss(at)} left in ${periodLabel(s.clock.period)}`, a.vibrate !== false);
+}
+
+function showAlert(text, vibrate) {
+  const old = document.querySelector('.period-alert');
+  if (old) old.remove();
+  const el = h('div.period-alert', { role: 'alert' },
+    h('div.pa-text', text),
+    h('button.pa-ok', { type: 'button', onclick: () => el.remove() }, 'OK'));
+  document.body.append(el);
+  setTimeout(() => el.remove(), 10000);
+  if (vibrate) buzz();
+}
+
+/** Vibrate: Android via navigator.vibrate; on iPhone (no vibrate API) try the iOS 18 switch-haptic trick. */
+function buzz() {
+  try {
+    if (typeof navigator.vibrate === 'function' && navigator.vibrate([400, 150, 400, 150, 400])) return;
+  } catch { /* not allowed */ }
+  try {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.setAttribute('switch', '');
+    label.append(input);
+    label.style.cssText = 'position:fixed;left:-9999px;top:0;';
+    document.body.append(label);
+    [0, 200, 400].forEach((ms) => setTimeout(() => label.click(), ms));
+    setTimeout(() => label.remove(), 1000);
+  } catch { /* no haptics */ }
 }
 
 // ---------------------------------------------------------------- helpers

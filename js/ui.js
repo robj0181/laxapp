@@ -73,7 +73,7 @@ export function sheet(title, build, { wide = false } = {}) {
     const panel = h('div.sheet', { role: 'dialog', 'aria-modal': 'true', 'aria-label': title, class: wide ? 'wide' : '' },
       h('div.sheet-head',
         h('h2', title),
-        h('button.icon-btn', { type: 'button', 'aria-label': 'Close', onclick: () => close(undefined) }, '✕')),
+        h('button.sheet-close', { type: 'button', 'aria-label': 'Close', onclick: () => close(undefined) }, '✕ Close')),
       h('div.sheet-body', build(close)));
     const backdrop = h('div.backdrop', { onclick: (e) => { if (e.target === backdrop) close(undefined); } }, panel);
     host.append(backdrop);
