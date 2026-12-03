@@ -194,21 +194,32 @@ export function chartData({ players, state, clock }) {
 export async function loadReport(tournamentId) {
   const data = await loadTournament(tournamentId);
   if (!data) return null;
+  const owed = await tournamentOwed(data);
+  const eventsByGame = {};
+  for (const game of data.games) eventsByGame[game.id] = resolveEvents(await getGameEvents(game.id));
+  return buildReport({ data, owed, eventsByGame });
+}
+
+/**
+ * Pure part of loadReport. data = loadTournament(...) shape, owed = {before,
+ * after, next}, eventsByGame = {gameId: resolved events}. Viewer phones call
+ * this with the data they received from the host.
+ */
+export function buildReport({ data, owed, eventsByGame, now = Date.now() }) {
   const { tournament, games, players, team } = data;
   const lookup = makeRosterLookup(data);
-  const owed = await tournamentOwed(data);
   const periods = tournament.formatSettings.periods;
   const results = [];
   for (const [index, game] of games.entries()) {
-    const events = resolveEvents(await getGameEvents(game.id));
+    const events = eventsByGame[game.id] || [];
     if (!events.length) continue;
-    const clock = clockAt(events, { L: game.periodLengthSec, periods }, Date.now());
+    const clock = clockAt(events, { L: game.periodLengthSec, periods }, now);
     if (clock.phase === 'pre') continue;
     const state = computeGame({
       events, clock, players, isAvailableBase: (id) => lookup.isAvailable(game.id, id),
       designatedGoalies: designatedGoalies(game.id, data.lineups, events), owed: owed.before[game.id] || {}, settings: team.defaults,
     });
-    results.push({ game, index, clock, state, events, stats: computeStats(events) });
+    results.push({ game, index: game.viewIndex ?? index, clock, state, events, stats: computeStats(events) });
   }
   return {
     data, tournament, games, players, team, owed, results,

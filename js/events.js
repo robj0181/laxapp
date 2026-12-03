@@ -61,6 +61,10 @@ export async function appendEvent(gameId, kind, payload, role) {
     await p(s[META_STORE].put({ key: 'eventSeq', value: seq }));
     await p(s[EVENT_STORE].add(event)); // add(), never put(): ids can't be overwritten
     return event;
+  }).then((event) => {
+    // After the commit: a shared game's outbox uploads it (never before it is saved here).
+    if (typeof window !== 'undefined' && window.dispatchEvent) window.dispatchEvent(new CustomEvent('lax:event', { detail: event }));
+    return event;
   });
 }
 

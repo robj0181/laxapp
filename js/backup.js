@@ -7,12 +7,14 @@ export const BACKUP_APP = 'lax-rotation-tracker';
 export const BACKUP_SCHEMA = 1;
 
 // Meta rows that belong to this phone and must not be overwritten by a restore.
-const DEVICE_META = new Set(['deviceId', 'eventSeq', 'lastBackupAt']);
+const DEVICE_META = new Set(['deviceId', 'eventSeq', 'lastBackupAt', 'cloudAuth']);
 
 export async function buildBackup() {
   const stores = await tx(ALL_STORES, 'readonly', async (s, p) => {
     const out = {};
     for (const name of ALL_STORES) out[name] = await p(s[name].getAll());
+    // The phone's cloud sign-in stays on the phone.
+    out[META_STORE] = out[META_STORE].filter((row) => row.key !== 'cloudAuth');
     return out;
   });
   return {

@@ -14,8 +14,10 @@ import * as game from './screens/game.js';
 import * as live from './screens/live.js';
 import * as summary from './screens/summary.js';
 import * as reports from './screens/reports.js';
+import * as view from './screens/view.js';
+import { startOutbox } from './share.js';
 
-export const APP_VERSION = '0.6.3';
+export const APP_VERSION = '0.7.0';
 
 const ROUTES = {
   '': home,
@@ -28,6 +30,8 @@ const ROUTES = {
   summary,
   reports,
   report: reports,
+  view,
+  join: { render: view.renderJoin },
 };
 
 export const appState = {
@@ -122,6 +126,7 @@ async function boot() {
   }
   await render();
   registerServiceWorker();
+  startOutbox();
 }
 
 boot();

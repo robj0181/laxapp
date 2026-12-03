@@ -4,6 +4,7 @@ import { getPlayers, getTournaments, getLiveGame } from '../data.js';
 import { getMeta } from '../db.js';
 import { formatDateTime } from '../format.js';
 import { appState } from '../app.js';
+import { getRooms } from '../viewer.js';
 
 function isStandalone() {
   return window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
@@ -15,7 +16,7 @@ export async function render({ team }) {
     actions: [h('a.icon-btn', { href: '#/settings', 'aria-label': 'Settings' }, '⚙︎')],
   });
 
-  const [players, lastBackupAt, tournaments, liveGame] = await Promise.all([getPlayers(), getMeta('lastBackupAt'), getTournaments(), getLiveGame()]);
+  const [players, lastBackupAt, tournaments, liveGame, rooms] = await Promise.all([getPlayers(), getMeta('lastBackupAt'), getTournaments(), getLiveGame(), getRooms().catch(() => [])]);
   const banners = [];
 
   if (!isStandalone() && /iPhone|iPad/.test(navigator.userAgent)) {
@@ -46,6 +47,7 @@ export async function render({ team }) {
       h('a.nav-tile', { href: '#/tournaments' }, h('strong', 'Tournaments'), h('span', tournaments.length ? `${tournaments.length} set up` : 'Plan games and lineups')),
       h('a.nav-tile', { href: '#/reports' }, h('strong', 'Reports'), h('span', 'Minutes, alerts, shift charts')),
       h('a.nav-tile', { href: '#/settings' }, h('strong', 'Settings'), h('span', `Last backup: ${formatDateTime(lastBackupAt)}`)),
+      rooms.length ? h('a.nav-tile', { href: '#/view' }, h('strong', 'Shared with me'), h('span', `${rooms.length} game${rooms.length === 1 ? '' : 's'} from other coaches`)) : null,
     ),
   );
 }

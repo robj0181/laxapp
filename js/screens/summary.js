@@ -14,6 +14,8 @@ import { shareBackup } from '../backup.js';
 import { refresh } from '../app.js';
 import { jersey, gameLabel, confirmAndResetGame } from './common.js';
 import { go } from '../app.js';
+import { getShare } from '../share.js';
+import { confirmDeleteCloud, openShareSheet } from './sharing.js';
 
 /** Everything the Summary (and later the reports) need for one game. */
 export async function gameResult(gameId) {
@@ -46,6 +48,7 @@ export async function render({ params }) {
   const gi = games.findIndex((g) => g.id === game.id);
   setHeader({ title: `Summary · ${gameLabel(game, gi)}`, back: `#/t/${tournament.id}/games` });
   const lastBackupAt = await getMeta('lastBackupAt');
+  const share = await getShare(game.id);
   const needsBackup = lastWall && (!lastBackupAt || lastBackupAt < lastWall);
   const sc = stats.score;
   const draw = tournament.formatSettings.restartLabel === 'Draw';
@@ -144,6 +147,12 @@ export async function render({ params }) {
       nextGame ? h('a.btn.primary.grow', { href: `#/g/${nextGame.id}` }, `Next: ${gameLabel(nextGame, gi + 1)}`) : null),
     h('div.row', { style: { marginTop: '8px' } },
       h('a.btn.grow', { href: `#/live/${game.id}` }, 'Game screen and event log')),
+    share ? h('div.card.stack', { style: { marginTop: '12px' } },
+      h('strong', 'Shared with viewer phones'),
+      h('p.small.muted', `The encrypted cloud copy is deleted automatically on ${new Date(share.expiresAt).toLocaleDateString()}. Viewers keep what they already have; this phone keeps everything.`),
+      h('div.row',
+        h('button.btn.grow', { type: 'button', onclick: () => openShareSheet(game.id) }, 'Show QR code'),
+        h('button.btn.danger.grow', { type: 'button', onclick: async () => { if (await confirmDeleteCloud(game.id)) refresh(); } }, 'Delete cloud copy now'))) : null,
     h('div.danger-zone',
       h('button.btn.danger.block', {
         type: 'button',

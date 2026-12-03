@@ -116,14 +116,27 @@ const T_TABS = [
   { id: 'minutes', label: 'Minutes' }, { id: 'alerts', label: 'Alerts' }, { id: 'positions', label: 'By position' }, { id: 'stats', label: 'Stats' },
 ];
 
-async function tournamentView(tid, tab) {
-  const r = await loadReport(tid);
-  if (!r) { setHeader({ title: 'Report', back: '#/reports' }); return h('div.card.empty', 'This tournament no longer exists.'); }
+// Where report data comes from: this phone's own database, or (on a Viewer
+// phone) the games a host shared. Same screens either way.
+export const LOCAL_SOURCE = {
+  loadTournament: (tid) => loadReport(tid),
+  async loadGame(gid) {
+    const game = await dbGet('games', gid);
+    return game ? { game, r: await loadReport(game.tournamentId) } : null;
+  },
+  tournamentHref: (tid) => `#/report/t/${tid}`,
+  gameHref: (gid) => `#/report/g/${gid}`,
+  listHref: '#/reports',
+};
+
+export async function tournamentView(tid, tab, src = LOCAL_SOURCE) {
+  const r = await src.loadTournament(tid);
+  if (!r) { setHeader({ title: 'Report', back: src.listHref }); return h('div.card.empty', 'This tournament no longer exists.'); }
   const t = r.tournament;
-  setHeader({ title: `${t.name || 'Tournament'} report`, back: '#/reports' });
+  setHeader({ title: `${t.name || 'Tournament'} report`, back: src.listHref });
   const current = T_TABS.some((x) => x.id === tab) ? tab : 'minutes';
   const results = r.results;
-  const base = `#/report/t/${tid}`;
+  const base = src.tournamentHref(tid);
   const subtitle = [dateRange(t.startDate, t.endDate), `${results.length} of ${r.games.length} games played`, 'Time = field + goal'].filter(Boolean).join(' · ');
   if (!results.length) {
     return h('div', h('div.card.empty', 'No games have been played in this tournament yet.'));
@@ -141,7 +154,7 @@ async function tournamentView(tid, tab) {
       renderTable(table, { onRow: (row) => open(row.id) }),
       h('p.small.muted', 'Minutes per game (field and goal together), the tournament total, and owed time going into the next game. “out” = not available. Tap a player for their minutes by position.'),
       h('h3.section-title.no-print', 'Game reports'),
-      h('div.list.no-print', results.map((res) => h('a.list-item', { href: `#/report/g/${res.game.id}` },
+      h('div.list.no-print', results.map((res) => h('a.list-item', { href: src.gameHref(res.game.id) },
         h('div.grow', h('div.pname', gameLabel(res.game, res.index)), h('div.psub', res.clock.phase === 'final' ? 'Final' : 'In progress')),
         h('strong.mono', `${res.stats.score.us}–${res.stats.score.them}`)))),
     ];
@@ -190,14 +203,14 @@ const G_TABS = [
   { id: 'positions', label: 'By position' }, { id: 'stats', label: 'Stats' },
 ];
 
-async function gameView(gid, tab) {
-  const game = await dbGet('games', gid);
-  if (!game) { setHeader({ title: 'Report', back: '#/reports' }); return h('div.card.empty', 'This game no longer exists.'); }
-  const r = await loadReport(game.tournamentId);
+export async function gameView(gid, tab, src = LOCAL_SOURCE) {
+  const loaded = await src.loadGame(gid);
+  if (!loaded) { setHeader({ title: 'Report', back: src.listHref }); return h('div.card.empty', 'This game no longer exists.'); }
+  const { game, r } = loaded;
   const res = r.results.find((x) => x.game.id === gid);
-  const gi = r.games.findIndex((g) => g.id === gid);
+  const gi = game.viewIndex ?? r.games.findIndex((g) => g.id === gid);
   const t = r.tournament;
-  setHeader({ title: `${gameLabel(game, gi)} report`, back: `#/report/t/${t.id}` });
+  setHeader({ title: `${gameLabel(game, gi)} report`, back: src.tournamentHref(t.id) });
   if (!res) return h('div.card.empty', 'This game hasn’t started yet.');
   const current = G_TABS.some((x) => x.id === tab) ? tab : 'minutes';
   const sc = res.stats.score;
@@ -246,7 +259,7 @@ async function gameView(gid, tab) {
       h('div.small.muted', `${t.name} · ${gameLabel(game, gi)}`),
       h('div.final-score', `${sc.us}–${sc.them}`),
       h('div.small.muted', byPeriod)),
-    tabs(`#/report/g/${gid}`, current, G_TABS.map((x) => (x.id === 'alerts' ? { ...x, label: `Alerts${alerts.under.length + alerts.over.length ? ` (${alerts.under.length + alerts.over.length})` : ''}` } : x))),
+    tabs(src.gameHref(gid), current, G_TABS.map((x) => (x.id === 'alerts' ? { ...x, label: `Alerts${alerts.under.length + alerts.over.length ? ` (${alerts.under.length + alerts.over.length})` : ''}` } : x))),
     h('h2.print-title', `${r.team.name} · ${gameLabel(game, gi)} · ${label}`),
     body,
     shareBar({

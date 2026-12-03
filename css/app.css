@@ -574,3 +574,23 @@ td.amber { color: var(--warn); font-weight: 700; }
 
 .team-stats .pcell { min-width: 150px; }
 .team-stats td { text-align: center; }
+
+/* ---- Multi-phone (Stage 2) ---- */
+.qr-box { background: #fff; border-radius: 12px; padding: 8px; margin: 0 auto 12px; width: min(86vw, 420px); }
+.qr-box svg { display: block; width: 100%; height: auto; }
+.share-status { min-height: 1.3em; margin: 4px 0 10px; }
+.share-btn { min-height: 40px; padding: 6px 12px; }
+.sync-icon { min-width: 44px; min-height: 44px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--muted); font-size: 15px; font-weight: 700; cursor: pointer; }
+.sync-icon.ok { color: var(--ok); }
+.sync-icon.offline, .sync-icon.error { color: var(--warn); border-color: var(--warn); }
+.view-status { margin: 6px 0 10px; color: var(--muted); text-align: center; }
+.view-status.live { color: var(--ok); }
+.view-status.offline, .view-status.denied { color: var(--warn); }
+.view-clock { display: flex; align-items: center; justify-content: center; cursor: default; }
+.viewer .ftile { cursor: default; }
+.view-flags h3 { margin: 0 0 6px; font-size: 16px; }
+.view-flag { display: flex; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 10px; margin-top: 6px; font-weight: 700; background: var(--surface-2); border-left: 6px solid var(--line); }
+.view-flag.amber { border-left-color: var(--warn); }
+.view-flag.red { border-left-color: var(--bad); }
+.view-links { display: flex; gap: 8px; margin-top: 12px; }
+.view-links .btn { flex: 1; text-align: center; }

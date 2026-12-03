@@ -2,6 +2,8 @@
 // lineup for each period (by named slot), with Copy from last game, Suggest
 // lineup, Apply lines and templates.
 import { h, clear, setHeader, field, segmented, sheet, confirmSheet, toast } from '../ui.js';
+import { openShareSheet } from './sharing.js';
+import { syncConfigured } from '../share.js';
 import {
   loadTournament, saveLineup, emptyLineup, setRosterEntry, displayName, fullName, periodShort, saveGame,
   getTemplates, saveTemplate, deleteRecord, gameHasEvents, deleteGame, setPeriodPosition,
@@ -41,7 +43,11 @@ export async function render({ params }) {
   const owedIn = (await tournamentOwed(data)).before[game.id] || {};
   const owedList = players.filter((p) => owedIn[p.id] > 0 && isAvail(p.id)).sort((a, b) => owedIn[b.id] - owedIn[a.id]);
 
-  setHeader({ title: gameLabel(game, gi), back: `#/t/${tournament.id}/games` });
+  setHeader({
+    title: gameLabel(game, gi),
+    back: `#/t/${tournament.id}/games`,
+    actions: syncConfigured() ? [h('button.btn.share-btn', { type: 'button', onclick: () => openShareSheet(game.id) }, 'Share')] : [],
+  });
 
   // ---- actions
   const saveAndRefresh = async (l, msg) => { await saveLineup(l); if (msg) toast(msg); refresh(); };

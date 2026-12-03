@@ -1,0 +1,24 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "games": {
+      "$room": {
+        ".read": "auth != null && data.child('meta/expiresAt').val() > now",
+        ".write": "auth != null && data.child('meta/hostUid').val() === auth.uid && !newData.exists()",
+        "meta": {
+          ".write": "auth != null && (!data.exists() || data.child('hostUid').val() === auth.uid)",
+          ".validate": "newData.child('hostUid').val() === auth.uid && newData.child('expiresAt').isNumber() && newData.child('expiresAt').val() < now + 5184000000"
+        },
+        "ctx": {
+          ".write": "auth != null && root.child('games').child($room).child('meta/hostUid').val() === auth.uid"
+        },
+        "events": {
+          "$id": {
+            ".write": "auth != null && root.child('games').child($room).child('meta/hostUid').val() === auth.uid"
+          }
+        }
+      }
+    }
+  }
+}

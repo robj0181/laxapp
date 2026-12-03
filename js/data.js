@@ -16,7 +16,13 @@ export async function saveRecord(store, record) {
     deviceId: await getDeviceId(),
   };
   await db.put(store, rec);
+  announceSetup(store);
   return rec;
+}
+
+/** Tell the multi-phone outbox that setup changed (shared games may need a new context). */
+function announceSetup(store) {
+  if (typeof window !== 'undefined' && window.dispatchEvent) window.dispatchEvent(new CustomEvent('lax:setup', { detail: { store } }));
 }
 
 export const deleteRecord = (store, id) => db.del(store, id);

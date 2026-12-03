@@ -9,6 +9,7 @@ import { getDeviceId } from '../events.js';
 import { shareBackup, readBackupFile, restoreBackup } from '../backup.js';
 import { uuid } from '../ids.js';
 import { refresh, APP_VERSION, appState } from '../app.js';
+import { syncConfigured, listShares, deleteShare, syncStatus } from '../share.js';
 
 let editingFormat = 'sixes'; // which format preset is open (kept across re-renders)
 
@@ -33,6 +34,7 @@ export async function render({ team }) {
     timeSection(team, save),
     keyPlaySection(team, save),
     backupSection(lastBackupAt, persisted),
+    await multiPhoneSection(),
     h('p.small.muted.center', { style: { marginTop: '24px' } },
       `Version ${APP_VERSION} · Device ${deviceId.slice(0, 8)}`,
       appState.updateReady ? [' · ', h('button.btn', { type: 'button', onclick: appState.updateReady }, 'Install update')] : null),
@@ -394,4 +396,35 @@ function backupSection(lastBackupAt, persisted) {
           : 'This browser hasn’t confirmed persistent storage, so back up after every game. Opening from the home-screen icon helps.'),
     ),
   ];
+}
+
+// ---------------------------------------------------------------- Multi-phone (Stage 2)
+async function multiPhoneSection() {
+  const configured = syncConfigured();
+  const shares = configured ? await listShares() : [];
+  const auth = await getMeta('cloudAuth', null);
+  const live = shares.filter((s) => s.expiresAt > Date.now());
+  const waiting = live.reduce((n, s) => n + (syncStatus(s.gameId)?.pending || 0), 0);
+  return h('div',
+    h('h3.section-title', 'Multi-phone'),
+    h('div.card.stack',
+      configured
+        ? h('p.small', 'Viewer phones can follow a game live: open the game and tap Share. Game events are encrypted on this phone before upload; players’ names travel only in the QR code. Cloud copies are deleted 7 days after each tournament.')
+        : h('p.small', 'Not set up. Multi-phone sync needs the Firebase settings added to the app (a one-time setup). Everything else works on this phone alone.'),
+      configured ? h('div.small.muted', [
+        `Shared games: ${live.length}`,
+        waiting ? `${waiting} update${waiting === 1 ? '' : 's'} waiting to upload` : null,
+        auth ? `This phone’s anonymous id: ${auth.uid.slice(0, 8)}…` : 'Not signed in yet (happens on first share).',
+      ].filter(Boolean).join(' · ')) : null,
+      shares.length ? h('button.btn.danger.block', {
+        type: 'button',
+        onclick: async () => {
+          if (!(await confirmSheet('Delete all cloud copies?', `Removes ${shares.length} shared game${shares.length === 1 ? '' : 's'} from the cloud. Viewer phones keep what they have; this phone keeps everything.`, { ok: 'Delete all', danger: true }))) return;
+          let failed = 0;
+          for (const s of shares) { try { await deleteShare(s.gameId); } catch { failed++; } }
+          toast(failed ? `${failed} couldn’t be deleted (no signal?). Try again later.` : 'All cloud copies deleted.');
+          refresh();
+        },
+      }, 'Delete all cloud copies') : null),
+  );
 }

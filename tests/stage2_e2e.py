@@ -1,0 +1,218 @@
+"""Stage 2 end-to-end: a host phone shares a game; a viewer phone joins from
+the QR link and follows it live, through a signal loss, then the host deletes
+the cloud copy and an expired room stops being readable.
+Runs against tests/mock_firebase.py (same rules as firebase-rules.json).
+Usage: python3 tests/stage2_e2e.py <app_dir> [shots_dir]"""
+import sys, os, threading, functools, http.server, socketserver, time, json, urllib.request, socket
+sys.path.insert(0, os.path.dirname(__file__))
+import mock_firebase
+from playwright.sync_api import sync_playwright
+
+APP = os.path.abspath(sys.argv[1])
+SHOTS = sys.argv[2] if len(sys.argv) > 2 else None
+class H(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a): pass
+srv = socketserver.ThreadingTCPServer(('127.0.0.1', 0), functools.partial(H, directory=APP))
+srv.daemon_threads = True
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+URL = f'http://127.0.0.1:{srv.server_address[1]}/'
+
+s = socket.socket(); s.bind(('127.0.0.1', 0)); MPORT = s.getsockname()[1]; s.close()
+mock_firebase.serve(MPORT)
+MOCK = f'http://127.0.0.1:{MPORT}'
+CFG = {'apiKey': 'test-key', 'databaseURL': f'{MOCK}/db', 'authURL': f'{MOCK}/auth', 'tokenURL': f'{MOCK}/token', 'projectId': 'test'}
+INIT = f'window.__LAX_CLOUD_CONFIG__ = {json.dumps(CFG)};'
+
+errors = []
+QUIET = {'net': False}  # during the simulated signal loss, connection errors are expected
+def check(cond, msg):
+    print(('PASS ' if cond else 'FAIL ') + msg)
+    if not cond: errors.append(msg)
+
+def admin(path, method='GET'):
+    req = urllib.request.Request(MOCK + path, method=method, data=b'' if method == 'POST' else None)
+    return json.loads(urllib.request.urlopen(req).read())
+
+def make_sub(pg, bench, field):
+    for _ in range(3):
+        pg.evaluate("document.getElementById('toast-host').replaceChildren()")
+        pg.click(f'.btile:has-text("{bench}")')
+        try: pg.wait_for_selector('.btile.sel', timeout=1500)
+        except Exception: continue
+        pg.click(f'.ftile:has-text("{field}")')
+        try: pg.wait_for_selector('.qchip', timeout=1500)
+        except Exception: continue
+        pg.click('button.go')
+        try:
+            pg.wait_for_function(f"document.querySelector('.field-area').innerText.includes('{bench}')", timeout=3000)
+            return True
+        except Exception:
+            continue
+    return False
+
+def wait_for(fn, timeout=12, step=0.2):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            if fn(): return True
+        except Exception:
+            pass
+        time.sleep(step)
+    return False
+
+SETUP = open(os.path.join(os.path.dirname(__file__), 'step3.py')).read().split("SETUP = '''")[1].split("'''")[0]
+NAMES = ['Gia', 'Gabe', 'Ava', 'Bea', 'Cal', 'Dee', 'Eli', 'Fay', 'Gus', 'Hal', 'Ivy', 'Jay', 'Huntington', 'Test Cup', 'Kelly', 'Rob']
+
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    phone = dict(viewport={'width': 393, 'height': 852}, device_scale_factor=2, is_mobile=True, has_touch=True)
+    hctx = b.new_context(**phone)
+    vctx = b.new_context(**phone)
+    for c in (hctx, vctx): c.add_init_script(INIT)
+    host = hctx.new_page()
+    view = vctx.new_page()
+    for name, pg in (('host', host), ('viewer', view)):
+        pg.on('pageerror', lambda e, n=name: errors.append(f'{n} pageerror: {e}'))
+        pg.on('console', lambda m, n=name: m.type == 'error' and not (QUIET['net'] and ('CORS' in m.text or 'net::ERR' in m.text or 'Failed to load' in m.text or '401' in m.text)) and errors.append(f'{n} console: {m.text}'))
+
+    # ---- host: a game in progress
+    host.goto(URL); host.wait_for_selector('.nav-grid')
+    ids = host.evaluate(SETUP)
+    gid, tid = ids['gid'], ids['tid']
+    host.evaluate("""async () => { const d = await import('./js/data.js'); const t = await d.getTeam();
+      await d.saveTeam({ ...t, name: 'Northport', coaches: [{ id: 'c1', name: 'Rob', defaultRoles: ['Subs'] }, { id: 'c2', name: 'Kelly', defaultRoles: ['Viewer'] }] }); }""")
+    host.goto(URL + f'#/live/{gid}'); host.wait_for_selector('.go-big')
+    host.click('.go-big'); host.wait_for_selector('.ftile')
+    check(host.locator('.sync-icon').count() == 0, 'unshared game: no sync icon')
+    check(admin('/__admin/dump')['writes'] == 0, 'nothing goes to the cloud before sharing')
+
+    # ---- share
+    host.click('button[aria-label="More"]'); host.click('text=Share game (QR) with viewer phones')
+    host.click('.sheet button:has-text("Share game")')
+    host.wait_for_selector('.qr-box svg')
+    check(wait_for(lambda: 'up to date' in host.inner_text('.share-status')), f"host shows uploaded: {host.inner_text('.share-status')!r}")
+    link = host.evaluate(f"async () => (await import('./js/share.js')).shareLink('{gid}')")
+    check(link.startswith(URL + '#/join/'), 'join link points at the app')
+    if SHOTS: host.screenshot(path=os.path.join(SHOTS, 's2_host_qr.png'))
+    # The QR code on screen decodes to the link
+    try:
+        import cv2, numpy as np
+        png = host.locator('.qr-box').screenshot()
+        img = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_GRAYSCALE)
+        img = cv2.copyMakeBorder(img, 40, 40, 40, 40, cv2.BORDER_CONSTANT, value=255)
+        decoded = cv2.QRCodeDetectorAruco().detectAndDecode(img)[0] or cv2.QRCodeDetector().detectAndDecode(img)[0]
+        check(decoded == link, f'on-screen QR decodes to the join link ({len(link)} chars)')
+    except ImportError:
+        print('SKIP QR decode (no OpenCV)')
+    host.click('.sheet-close')
+
+    dump = admin('/__admin/dump')['tree']
+    rooms = dump.get('games', {})
+    check(len(rooms) == 1, 'one room created')
+    room = list(rooms)[0]
+    r = rooms[room]
+    raw = host.evaluate(f"async () => (await (await import('./js/events.js')).getGameEvents('{gid}')).length")
+    check(isinstance(r.get('ctx'), str) and len(r.get('events', {})) == raw, f"context + all {raw} events uploaded")
+    blob = json.dumps(dump)
+    # Short names can turn up inside random ciphertext by chance; check the ones that can't.
+    leaked = [n for n in NAMES if len(n) >= 4 and n in blob]
+    check(not leaked, f'no names in the cloud (found: {leaked})')
+    check(gid not in blob and 'playerIn' not in blob, 'events are encrypted (no ids or fields readable)')
+    check(room in link and room != gid, 'room id is random, not the game id')
+    check(host.locator('.sync-icon').count() == 1, 'sync icon in the clock bar once shared')
+
+    # ---- viewer joins
+    view.goto(link)
+    view.wait_for_selector('text=Who’s watching?')
+    check('#/view/g/' in view.url and '/join/' not in view.url, 'game key removed from the address bar')
+    view.click('.list-item:has-text("Kelly")')
+    view.wait_for_selector('.viewer .ftile', timeout=15000)
+    check(view.locator('.viewer .ftile:not(.empty)').count() == 6, 'viewer sees 6 on the field')
+    check('Ava' in view.inner_text('.field-area') and 'Fay' in view.inner_text('.field-area'), 'viewer sees names from the QR code')
+    check(wait_for(lambda: 'Live' in view.inner_text('.view-status')), f"viewer status live: {view.inner_text('.view-status')!r}")
+    check('Kelly' in view.inner_text('.view-status'), 'viewer shows the chosen coach name')
+    check(wait_for(lambda: 'Huntington' in view.inner_text('.appbar-title')), f"viewer title names the game: {view.inner_text('.appbar-title')!r}")
+    check(view.locator('.view-clock').inner_text() == host.locator('.big-clock').inner_text()
+          or abs(int(view.locator('.view-clock').inner_text().replace(':', '')) - int(host.locator('.big-clock').inner_text().replace(':', ''))) <= 1,
+          'viewer clock matches host')
+    if SHOTS: view.screenshot(path=os.path.join(SHOTS, 's2_viewer_dash.png'))
+
+    # ---- host makes a sub with GO: viewer follows
+    check(make_sub(host, 'Dee', 'Ava'), 'host made the sub')
+    check(wait_for(lambda: 'Dee' in view.inner_text('.field-area') and 'Ava' not in view.inner_text('.field-area')), 'viewer sees the sub live')
+    host.click('button.opp-btn')
+    check(wait_for(lambda: '0–1' in view.inner_text('.cb-score')), 'viewer sees the opponent goal')
+
+    # ---- signal lost, then back
+    QUIET['net'] = True
+    admin('/__admin/offline?on=1', 'POST')
+    host.evaluate("document.getElementById('toast-host').replaceChildren()")
+    check(make_sub(host, 'Eli', 'Bea'), 'host keeps working with no signal')
+    check(wait_for(lambda: '⚠' in host.inner_text('.sync-icon')), f"host icon shows waiting uploads: {host.inner_text('.sync-icon')!r}")
+    check(wait_for(lambda: 'No signal' in view.inner_text('.view-status')), 'viewer shows no signal')
+    check('Bea' in view.inner_text('.field-area'), 'viewer keeps showing what it had')
+    if SHOTS: view.screenshot(path=os.path.join(SHOTS, 's2_viewer_offline.png'))
+    admin('/__admin/offline?on=0', 'POST')
+    host.evaluate("window.dispatchEvent(new Event('online'))")
+    check(wait_for(lambda: '✓' in host.inner_text('.sync-icon'), timeout=20), 'host catches up when signal returns')
+    check(wait_for(lambda: 'Eli' in view.inner_text('.field-area') and 'Bea' not in view.inner_text('.field-area'), timeout=40), 'viewer catches up')
+    QUIET['net'] = False
+
+    # ---- viewer reports
+    view.goto(URL + f'#/view/r/{gid}'); view.wait_for_selector('.report-table')
+    check('Dee' in view.inner_text('.report-table') and 'Northport' not in view.inner_text('.report-table'), 'viewer game report: minutes by player')
+    view.goto(URL + f'#/view/r/{gid}/stats'); view.wait_for_selector('.team-stats, .report-table')
+    view.goto(URL + f'#/view/t/{tid}'); view.wait_for_selector('.report-table')
+    check('Test Cup' in view.inner_text('.appbar-title'), 'viewer tournament report uses the tournament name from the QR code')
+    if SHOTS: view.screenshot(path=os.path.join(SHOTS, 's2_viewer_report.png'))
+
+    # ---- a viewer can't write to the game (the 401s below are expected)
+    QUIET['net'] = True
+    denied = view.evaluate("""async (room) => {
+      const { createCloud } = await import('./js/cloud.js');
+      let auth = null;
+      const c = createCloud({ load: () => auth, save: (a) => { auth = a; } });
+      try { await c.put(`games/${room}/events/fake`, 'x'); return 'written'; } catch (e) { return e.denied ? 'denied' : String(e); }
+    }""", room)
+    check(denied == 'denied', f'another phone cannot write to the game ({denied})')
+
+    # ---- host deletes the cloud copy
+    view.goto(URL + f'#/view/g/{room}'); view.wait_for_selector('.viewer .ftile')
+    host.click('.sync-icon'); host.wait_for_selector('.qr-box svg')
+    host.click('.sheet button:has-text("Stop sharing")')
+    host.click('.sheet button:has-text("Delete cloud copy")')
+    check(wait_for(lambda: 'games' not in admin('/__admin/dump')['tree']), 'cloud copy deleted')
+    check(host.evaluate(f"async () => (await (await import('./js/events.js')).getGameEvents('{gid}')).length") > 0, 'host keeps the whole game')
+    check(wait_for(lambda: 'No longer shared' in view.inner_text('.view-status') or 'no longer shared' in view.inner_text('.viewer')), 'viewer told the game is no longer shared')
+    view.goto(URL + f'#/view/r/{gid}'); view.wait_for_selector('.report-table')
+    check('Dee' in view.inner_text('.report-table'), 'viewer keeps what it already had')
+
+    # ---- expiry: reads stop, host cleans up on next open
+    host.evaluate(f"async () => (await import('./js/share.js')).startShare('{gid}')")
+    check(wait_for(lambda: 'games' in admin('/__admin/dump')['tree']), 'shared again (new room)')
+    room2 = list(admin('/__admin/dump')['tree']['games'])[0]
+    check(room2 != room, 'a new room id after re-sharing')
+    admin(f'/__admin/expire?room={room2}', 'POST')
+    readable = view.evaluate("""async (room) => {
+      const { createCloud } = await import('./js/cloud.js');
+      let auth = null;
+      const c = createCloud({ load: () => auth, save: (a) => { auth = a; } });
+      try { await c.get(`games/${room}`); return 'read'; } catch (e) { return e.denied ? 'denied' : String(e); }
+    }""", room2)
+    check(readable == 'denied', f'expired room cannot be read ({readable})')
+    QUIET['net'] = False
+    host.evaluate("""async (gid) => { const db = await import('./js/db.js'); const s = await db.getMeta('share:' + gid); await db.setMeta('share:' + gid, { ...s, expiresAt: Date.now() - 1 }); }""", gid)
+    n = host.evaluate("async () => (await import('./js/share.js')).cleanupExpired()")
+    check(n == 1 and 'games' not in admin('/__admin/dump')['tree'], 'host deletes expired rooms when the app opens')
+
+    # ---- home tile for viewers
+    view.goto(URL); view.wait_for_selector('.nav-grid')
+    check(view.locator('.nav-tile:has-text("Shared with me")').count() == 1, 'viewer home shows Shared with me')
+    view.goto(URL + '#/view'); view.wait_for_selector('.list-item')
+    if SHOTS: view.screenshot(path=os.path.join(SHOTS, 's2_viewer_list.png'))
+
+    b.close()
+
+print(f'\n{len(errors)} problem(s)')
+for e in errors: print(' -', e)
+sys.exit(1 if errors else 0)
