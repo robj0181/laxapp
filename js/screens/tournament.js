@@ -16,7 +16,7 @@ import { FORMATS } from '../defaults.js';
 import { mmss, parseMmss, dateRange, gameTime } from '../format.js';
 import { refresh, go } from '../app.js';
 import {
-  jersey, playerLabel, gameLabel, posBadge, editGameSheet, confirmDeleteGame,
+  jersey, playerLabel, gameLabel, metaParts, posBadge, editGameSheet, confirmDeleteGame,
   slotPickerSheet, playerPickerSheet, owedSheet,
 } from './common.js';
 import { uuid } from '../ids.js';
@@ -98,7 +98,7 @@ function gamesTab({ tournament, games }) {
       ? h('div.list', games.map((g, i) => h('div.list-item.game-row', { class: g.status === 'live' ? 'is-live' : '' },
         h('a.grow.game-link', { href: g.status === 'final' ? `#/summary/${g.id}` : `#/g/${g.id}` },
           h('div.pname', gameLabel(g, i)),
-          h('div.psub', [gameTime(g.startTime) || 'No date yet', g.field, statusWord[g.status]].filter(Boolean).join(' · '))),
+          h('div.psub', metaParts([gameTime(g.startTime) || 'No date yet', g.field, statusWord[g.status]]))),
         action(g),
         h('button.icon-btn', { type: 'button', 'aria-label': `Edit ${gameLabel(g, i)}`, onclick: () => edit(g, i) }, '✎'))))
       : h('div.card.empty', h('p', `Add the ${isSeason(tournament) ? 'season' : 'tournament'}’s games: opponent, date and time, and field. They’re listed by date.`)),

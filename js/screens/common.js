@@ -8,6 +8,15 @@ import { POSITION_NAMES } from '../defaults.js';
 export const jersey = (p) => (p && p.jersey ? `#${p.jersey}` : '#–');
 export const playerLabel = (p) => (p ? `${jersey(p)} ${displayName(p)}` : '—');
 
+/**
+ * Detail line made of parts ("Sun, Dec 6 · 1:15 PM", "Field 3", "Final"):
+ * each part stays on one line; a wrap can only happen between parts.
+ */
+export function metaParts(parts) {
+  const list = parts.filter(Boolean);
+  return list.flatMap((p, i) => [i ? ' · ' : null, h('span.nowrap', p)]).filter(Boolean);
+}
+
 export function gameLabel(game, index) {
   return `Game ${index + 1}${game.opponent ? ` vs ${game.opponent}` : ''}`;
 }

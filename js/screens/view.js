@@ -21,7 +21,7 @@ import {
 } from '../viewer.js';
 import { notesSheet, notesList, notesOf, nowInGame } from './notes.js';
 import { tournamentView, gameView } from './reports.js';
-import { jersey, gameLabel } from './common.js';
+import { jersey, gameLabel, metaParts } from './common.js';
 import { go } from '../app.js';
 
 let live = null; // the open season page or dashboard
@@ -149,8 +149,8 @@ function seasonBody(rec, t) {
     return h('div.list-item.game-row', { class: g.status === 'live' ? 'is-live' : '' },
       h('div.grow',
         h('div.pname', gameLabel(g, i)),
-        h('div.psub', [gameTime(g.startTime) || 'No date yet', g.status === 'live' ? 'In progress' : g.status === 'final' ? 'Final' : null,
-          sc ? `${sc.us}–${sc.them}` : null, roles.length ? `You: ${roles.join(' + ')}` : (roomCoaches(rec).length ? 'No role' : null)].filter(Boolean).join(' · '))),
+        h('div.psub', metaParts([gameTime(g.startTime) || 'No date yet', g.status === 'live' ? 'In progress' : g.status === 'final' ? 'Final' : null,
+          sc ? `${sc.us}–${sc.them}` : null, roles.length ? `You: ${roles.join(' + ')}` : (roomCoaches(rec).length ? 'No role' : null)]))),
       button);
   };
   return h('div',

@@ -17,7 +17,7 @@ import * as reports from './screens/reports.js';
 import * as view from './screens/view.js';
 import { startOutbox } from './share.js';
 
-export const APP_VERSION = '0.10.0';
+export const APP_VERSION = '0.10.1';
 
 const ROUTES = {
   '': home,
