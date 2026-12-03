@@ -21,13 +21,18 @@ import { go } from '../app.js';
 import { jersey, gameLabel, posBadge, playerPickerSheet, confirmAndResetGame } from './common.js';
 import { openShareSheet, syncIcon } from './sharing.js';
 import { hostNotes } from './notes.js';
-import { getShare, syncConfigured } from '../share.js';
+import { getShare, syncConfigured, presenceFor, setHereGame } from '../share.js';
+import { getMeta } from '../db.js';
+import { gameRoles, roleHolders, roleMovedAt } from '../roles.js';
+import { fillStartingLineup } from '../gameops.js';
 
 let ctx = null;
 
 export function cleanup() {
   if (!ctx) return;
   clearInterval(ctx.timer);
+  if (ctx.onRemote) { window.removeEventListener('lax:event', ctx.onRemote); window.removeEventListener('lax:presence', ctx.onPresence); }
+  setHereGame(null);
   document.removeEventListener('visibilitychange', ctx.onVisible);
   if (ctx.wakeLock) ctx.wakeLock.release().catch(() => {});
   ctx = null;
@@ -71,6 +76,18 @@ export async function render({ params }) {
   root.addEventListener('pointerdown', () => { if (ctx) ctx.lastTouch = Date.now(); }, true);
   ctx.owed = (await tournamentOwed(data)).before[game.id] || {};
   ctx.shared = !!(await getShare(game.tournamentId));
+  ctx.myCoachId = await getMeta('myCoachId', null);
+  if (ctx.shared) {
+    setHereGame(game.id);
+    const me = ctx;
+    // Events from other phones (Stats, Clock, notes) and who's connected.
+    let t = null;
+    me.onRemote = (e) => { if (ctx === me && e.detail?.gameId === me.game.id) { clearTimeout(t); t = setTimeout(() => reload({ fromRemote: true }), 120); } };
+    me.onPresence = (e) => { if (ctx === me && e.detail?.tournamentId === me.game.tournamentId) me.presence = e.detail.list; }; // the layout key notices who came or went
+    me.presence = presenceFor(game.tournamentId);
+    window.addEventListener('lax:event', me.onRemote);
+    window.addEventListener('lax:presence', me.onPresence);
+  }
   await reload();
   ctx.timer = setInterval(tick, 250);
   ctx.onVisible = () => { if (document.visibilityState === 'visible') { keepAwake(); tick(); } };
@@ -81,7 +98,7 @@ export async function render({ params }) {
 
 // ---------------------------------------------------------------- data
 
-async function reload() {
+async function reload({ fromRemote = false } = {}) {
   if (!ctx) return;
   const c = ctx;
   const [raw, queue, data] = await Promise.all([getGameEvents(c.game.id), getQueue(c.game.id), loadTournament(c.game.tournamentId)]);
@@ -94,7 +111,10 @@ async function reload() {
   c.posOf = (id) => c.lookup.posOf(c.game.id, id, c.period || 1);
   c.game = data.games.find((g) => g.id === c.game.id) || c.game;
   c.designatedGoalies = designatedGoalies(c.game.id, data.lineups, c.events);
-  build();
+  // An update from another phone doesn't swap the screen out from under a
+  // finger: it waits until the tap is done (tick rebuilds then).
+  if (fromRemote && Date.now() - c.lastTouch < 700) c.structKey = '';
+  else build();
 }
 
 function compute(now = Date.now()) {
@@ -113,13 +133,83 @@ function compute(now = Date.now()) {
 
 const write = (kind, payload) => appendEvent(ctx.game.id, kind, payload);
 
+// ---------------------------------------------------------------- roles (Stage 3)
+// When the game is shared, Stats and Clock can be on other coaches' phones.
+// This phone covers a role when it's this phone's coach's, when nobody has
+// it, or when the coach who has it hasn't joined this game yet. If that
+// coach joined and then went quiet, "Take over" is one tap.
+function roleState() {
+  const c = ctx;
+  const all = { mine: new Set(['Subs', 'Stats', 'Clock']), holders: {}, takeover: {}, byMe: {} };
+  if (!c.shared) return all;
+  const coaches = c.team.coaches || [];
+  const order = coaches.map((x) => x.id);
+  const rolesByCoach = Object.fromEntries(coaches.map((x) => [x.id, gameRoles(c.game, x)]));
+  const holders = roleHolders(rolesByCoach, order, c.raw || []);
+  const marks = {};
+  for (const m of c.presence || []) if (m.coachId && (!marks[m.coachId] || marks[m.coachId].at < m.at)) marks[m.coachId] = m;
+  const out = { mine: new Set(['Subs']), holders, takeover: {}, byMe: {} };
+  for (const r of ['Stats', 'Clock']) {
+    const who = holders[r];
+    const seen = who && ((c.raw || []).some((e) => e.coachId === who && e.kind !== 'note') || marks[who]?.gameId === c.game.id);
+    const here = who && marks[who]?.here;
+    if (!who || who === c.myCoachId || !seen) out.mine.add(r);
+    else if (!here) out.takeover[r] = who;
+    // Took it over from the coach set in Game setup: offer to give it back.
+    const assigned = roleHolders(rolesByCoach, order, [])[r];
+    if (who && who === c.myCoachId && assigned && assigned !== who) out.byMe[r] = assigned;
+  }
+  return out;
+}
+
+const coachName = (id) => (ctx.team.coaches || []).find((x) => x.id === id)?.name || 'Another coach';
+
+async function takeOver(role) {
+  const c = ctx;
+  if (!c.myCoachId) { toast('Pick your name in Settings → This phone is first.'); return; }
+  const from = roleState().holders[role];
+  if (from === c.myCoachId) return; // already on this phone
+  await write('role', { holds: role, to: c.myCoachId, from: from || null });
+  await reload();
+  toast(`${role} is on this phone now.`);
+}
+
+async function giveBack(role, to) {
+  if (roleState().holders[role] === to) return;
+  await write('role', { holds: role, to, from: ctx.myCoachId });
+  await reload();
+  toast(`${role} handed back to ${coachName(to)}.`);
+}
+
+/** Who's here, and role banners (take over / give back). */
+function rolesLine() {
+  const c = ctx;
+  if (!c.shared) return null;
+  const rs = roleState();
+  const marks = {};
+  for (const m of c.presence || []) if (m.coachId && (!marks[m.coachId] || marks[m.coachId].at < m.at)) marks[m.coachId] = m;
+  const coaches = (c.team.coaches || []).filter((x) => x.id !== c.myCoachId && (marks[x.id] || Object.values(rs.holders).includes(x.id)));
+  const label = (x) => {
+    const roles = ['Stats', 'Clock'].filter((r) => rs.holders[r] === x.id);
+    return h(`span.here-chip${marks[x.id]?.here ? '.on' : ''}`, `${marks[x.id]?.here ? '● ' : '○ '}${x.name}${roles.length ? ` (${roles.join(' + ')})` : ''}`);
+  };
+  return h('div.roles-line',
+    coaches.length ? h('div.here-line.small', h('span.muted', 'Here: '), coaches.map(label)) : null,
+    Object.entries(rs.takeover).map(([r, who]) => h('div.banner.warn.role-banner',
+      h('span', `${coachName(who)}’s ${r} phone hasn’t been seen for a minute.`),
+      h('button.btn.primary', { type: 'button', onclick: () => takeOver(r) }, `Take over ${r}`))),
+    Object.entries(rs.byMe).map(([r, to]) => h('div.banner.role-banner',
+      h('span', `You took over ${r} from ${coachName(to)}.`),
+      h('button.btn', { type: 'button', onclick: () => giveBack(r, to) }, 'Give it back'))));
+}
+
 // ---------------------------------------------------------------- tick
 
 function tick() {
   if (!ctx) return;
   const s = compute();
   // The period ends on its own at 0:00 (once).
-  if (s.clock.phase === 'live' && s.clock.remaining <= 0 && !ctx.ending) {
+  if (s.clock.phase === 'live' && s.clock.remaining <= (roleState().mine.has('Clock') ? 0 : -10) && !ctx.ending) {
     ctx.ending = true;
     endPeriod(s, false).finally(() => { if (ctx) ctx.ending = false; });
     return;
@@ -141,7 +231,9 @@ function structureKey(s) {
   const bench = benchIds(s);
   const pairs = s.clock.phase === 'live' ? suggestions(s, bench) : [];
   const flags = [...s.players.values()].map((p) => `${p.id}:${p.flag === 'red' || p.flag === 'amber' ? p.flag : ''}`).join(',');
-  return [s.clock.phase, s.clock.period, s.clock.running, JSON.stringify(s.onField), c.queue.map((q) => q.id).join(','),
+  const rs = roleState();
+  const roleKey = [...rs.mine].join('+') + JSON.stringify(rs.takeover) + JSON.stringify(rs.byMe) + (c.presence || []).map((m) => `${m.coachId}${m.here ? 1 : 0}`).join();
+  return [roleKey, s.clock.phase, s.clock.period, s.clock.running, JSON.stringify(s.onField), c.queue.map((q) => q.id).join(','),
     pairs.map((p) => p.in + p.out).join(','), flags, c.selected ? c.selected.id : ''].join('|')
     + '#' + benchOrder(s, bench).join(',');
 }
@@ -187,7 +279,11 @@ function score() {
 function clockBar(s) {
   const c = ctx;
   const sc = score();
-  const clockBtn = h('button.big-clock', { type: 'button', onclick: clockSheet, 'aria-label': 'Game clock. Tap to adjust.' });
+  const hasClock = roleState().mine.has('Clock');
+  const clockBtn = h('button.big-clock', {
+    type: 'button', 'aria-label': 'Game clock. Tap to adjust.',
+    onclick: hasClock ? clockSheet : () => toast(`${coachName(roleState().holders.Clock)}’s phone runs the clock.`),
+  });
   c.updaters.push((st) => {
     clockBtn.textContent = mmss(Math.ceil(st.clock.remaining));
     clockBtn.classList.toggle('stopped', st.clock.phase === 'live' && !st.clock.running);
@@ -197,7 +293,7 @@ function clockBar(s) {
     clockBtn,
   ];
   const right = h('div.cb-right', syncIcon(c.game.tournamentId, c.shared));
-  if (c.fs.clockMode === 'stop' && s.clock.phase === 'live') {
+  if (c.fs.clockMode === 'stop' && s.clock.phase === 'live' && hasClock) {
     right.append(h('button.btn.stopstart', {
       type: 'button', class: s.clock.running ? 'danger' : 'primary',
       onclick: async () => {
@@ -207,7 +303,7 @@ function clockBar(s) {
       },
     }, s.clock.running ? 'Stop' : 'Start'));
   }
-  return h('div.clockbar', parts, right);
+  return [h('div.clockbar', parts, right), rolesLine()];
 }
 
 // ---- pre-game
@@ -222,9 +318,24 @@ function preGame() {
       lineupPreview(plan),
       missing ? h('div.warnbox', missing) : null,
       h('a.btn.block', { href: `#/g/${c.game.id}` }, 'Edit lineup in Game setup')),
-    h('button.btn.primary.block.go-big', { type: 'button', onclick: () => startPeriod(1) }, `Start ${periodLabel(1)} at the horn`),
-    h('p.small.muted.center', 'Tap the moment the game clock starts. The clock runs from then on, even if the phone locks.'),
+    startButton(1, () => startPeriod(1)),
   );
+}
+
+/** Start a period at the horn, or (if the Clock is on another phone) say who will. */
+function startButton(p, start, prepare = null) {
+  const rs = roleState();
+  if (rs.mine.has('Clock')) {
+    return [
+      h('button.btn.primary.block.go-big', { type: 'button', onclick: start }, `Start ${periodLabel(p)} at the horn`),
+      h('p.small.muted.center', 'Tap the moment the game clock starts. The clock runs from then on, even if the phone locks.'),
+    ];
+  }
+  if (prepare) prepare();
+  return h('div.card.center.stack', { style: { marginTop: '12px' } },
+    h('strong', `${coachName(rs.holders.Clock)}’s Clock phone starts ${periodLabel(p)} at the horn.`),
+    h('p.small.muted', { style: { margin: 0 } }, 'This lineup goes on the field the moment it does.'),
+    h('button.btn', { type: 'button', onclick: async () => { await takeOver('Clock'); } }, 'Run the clock on this phone instead'));
 }
 
 function planFor(p) {
@@ -253,21 +364,9 @@ function lineupPreview(plan) {
 async function startPeriod(p, carryOver = null) {
   const c = ctx;
   await reload(); // latest plan
-  const plan = planFor(p);
   const batchId = uuid();
-  const slots = slotsFor(c.tournament.format, plan.formation, c.fs.playersOnField);
-  let lineup = { goalieId: plan.goalieId, slots: { ...plan.slots } };
-  const planned = plan.goalieId || Object.keys(plan.slots || {}).length;
-  if (!planned && carryOver) lineup = carryOver;
-  // Anyone marked out mid-game stays off.
-  const s = compute();
-  const ok = (id) => id && s.players.get(id)?.availableNow;
   await write('clock', { type: 'periodStart', period: p, gameClock: c.L, batchId });
-  if (ok(lineup.goalieId)) await write('sub', { period: p, gameClock: c.L, playerIn: lineup.goalieId, playerOut: null, slot: 'G', batchId });
-  for (const slot of slots) {
-    const id = lineup.slots[slot];
-    if (ok(id) && id !== lineup.goalieId) await write('sub', { period: p, gameClock: c.L, playerIn: id, playerOut: null, slot, batchId });
-  }
+  await fillStartingLineup(c.game.id, p, { batchId, carryOver });
   if (c.game.status !== 'live') await saveGame({ ...c.game, status: 'live' });
   await reload();
   toast(`${periodLabel(p)} started.`);
@@ -401,11 +500,17 @@ function bottomBar() {
         : h('span.small.muted.q-hint', 'Tap a bench player, then the player they replace.')),
       h('button.undo-btn', { type: 'button', onclick: undo, 'aria-label': 'Undo the last sub, goal or play' }, h('span', '↶'), h('span', 'Undo')),
       h('button.go', { type: 'button', disabled: !c.queue.length, onclick: () => activate(c.queue) }, 'GO')),
-    h('div.action-row',
-      h('button.btn.opp-btn', { type: 'button', onclick: oppGoal }, 'Opp goal'),
-      h('button.goal-btn', { type: 'button', onclick: goalFlow }, 'GOAL'),
-      shotClockButton()),
-    keyPlayRow(),
+    (() => {
+      const rs = roleState();
+      const stats = rs.mine.has('Stats');
+      const shot = rs.mine.has('Clock') ? shotClockButton() : null;
+      if (!stats && !shot) return h('p.small.muted.center.role-note', `${coachName(rs.holders.Stats)} records goals and plays on their phone.`);
+      return h('div.action-row',
+        stats ? h('button.btn.opp-btn', { type: 'button', onclick: oppGoal }, 'Opp goal') : null,
+        stats ? h('button.goal-btn', { type: 'button', onclick: goalFlow }, 'GOAL') : h('div.small.muted.grow.role-note', `Goals and plays: ${coachName(rs.holders.Stats)}’s phone`),
+        shot);
+    })(),
+    roleState().mine.has('Stats') ? keyPlayRow() : null,
   );
 }
 
@@ -737,14 +842,14 @@ function breakView(s) {
         : null,
       !planned ? h('button.btn.block', { type: 'button', onclick: () => acceptSuggestion(suggestion) }, 'Save this as the plan') : null,
       h('p.small.muted', { style: { margin: 0 } }, 'Tap any spot to change it. Changes are saved to the game plan.')),
-    h('button.btn.primary.block.go-big', {
-      type: 'button',
-      onclick: async () => {
-        // Starting with the suggestion on screen saves it as the plan first.
-        if (shown === suggestion && !same) await saveLineupRecord(suggestion);
-        await startPeriod(next, lastOn);
-      },
-    }, `Start ${periodLabel(next)} at the horn`),
+    startButton(next, async () => {
+      // Starting with the suggestion on screen saves it as the plan first.
+      if (shown === suggestion && !same) await saveLineupRecord(suggestion);
+      await startPeriod(next, lastOn);
+    }, async () => {
+      // The Clock phone will start it: make sure the lineup it starts with is the one on screen.
+      if (shown === suggestion && !same) await saveLineupRecord(suggestion);
+    }),
   );
 }
 
@@ -960,7 +1065,9 @@ async function backdate(evs, n) {
 
 async function undo() {
   const c = ctx;
-  const batch = lastUndoable(c.events);
+  const rs = roleState();
+  const own = c.events.filter((e) => (e.kind === 'stat' ? rs.mine.has('Stats') : e.kind === 'clock' ? rs.mine.has('Clock') : true));
+  const batch = lastUndoable(own);
   if (!batch.length) { toast('Nothing to undo.'); return; }
   for (const e of batch) await voidEvent(e);
   await reload();
@@ -1079,6 +1186,13 @@ async function menu() {
   }
 }
 
+/** An event recorded on a phone after its role was handed to another phone. */
+function afterMove(e) {
+  if (!e.coachId || !['stat', 'clock'].includes(e.kind)) return false;
+  const at = roleMovedAt(ctx.raw || [], e.kind === 'stat' ? 'Stats' : 'Clock', e.coachId);
+  return at != null && e.wallTime > at;
+}
+
 async function eventLog() {
   const c = ctx;
   const list = c.events.filter((e) => ['sub', 'slotChange', 'availability', 'clock', 'stat'].includes(e.kind)
@@ -1098,7 +1212,10 @@ async function eventLog() {
       onclick: ['sub', 'stat'].includes(e.kind) ? () => close(e) : null,
     },
     h('span.mono.log-time', `${periodLabel(e.period)} ${mmss(e.gameClock ?? 0)}`),
-    h('div.grow', h('div', describe(e)), e.amended ? h('div.small.muted', 'edited') : null),
+    h('div.grow', h('div', describe(e)),
+      e.amended ? h('div.small.muted', 'edited') : null,
+      e.coachId && e.coachId !== c.myCoachId ? h('div.small.muted', `from ${coachName(e.coachId)}’s phone`) : null,
+      afterMove(e) ? h('div.small.dup-flag', `Recorded after ${e.kind === 'stat' ? 'Stats' : 'Clock'} moved to another phone: check for a duplicate`) : null),
     ['sub', 'stat'].includes(e.kind) ? h('span.small.muted', 'Edit') : null))) : h('p.muted', 'No events yet.'),
     h('p.small.muted', 'Tap a sub, goal or play to change its time or player, or delete it. Everything recalculates immediately.'),
     h('button.btn.primary.block', { type: 'button', onclick: () => close() }, 'Close'),

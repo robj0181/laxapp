@@ -17,8 +17,15 @@ import { makeRosterLookup, slotsFor, slotGroup } from '../lineup.js';
 import { displayName, periodShort } from '../data.js';
 import {
   joinRoom, getRoom, getRooms, updateRoom, forgetRoom, follow, tournamentData, roomTeam, roomCoaches, myRoles,
-  VIEW_SOURCE, addViewerNote, gameResolvedEvents,
+  VIEW_SOURCE, addViewerNote, gameResolvedEvents, gameRawEvents, gameRoleState, addCoachEvent, viewerCloud, myDeviceId,
 } from '../viewer.js';
+import { resolveEvents } from '../events.js';
+import { lastUndoable } from '../engine.js';
+import { KEY_PLAYS } from '../defaults.js';
+import { sheet, field } from '../ui.js';
+import { parseMmss } from '../format.js';
+import { uuid } from '../ids.js';
+import { startPresence, byCoach } from '../presence.js';
 import { notesSheet, notesList, notesOf, nowInGame } from './notes.js';
 import { tournamentView, gameView } from './reports.js';
 import { jersey, gameLabel, metaParts } from './common.js';
@@ -30,6 +37,7 @@ export function cleanup() {
   if (!live) return;
   clearInterval(live.timer);
   live.sub?.stop();
+  live.presence?.stop();
   document.removeEventListener('visibilitychange', live.onVisible);
   live = null;
 }
@@ -176,6 +184,12 @@ async function dashboard(room, gameId, team) {
     onState: (s) => { if (live === me) { me.conn = s; tick(); } },
   });
   me.timer = setInterval(tick, 500);
+  const deviceId = await myDeviceId();
+  me.presence = startPresence({
+    cloud: viewerCloud(), room, key: rec.key,
+    me: () => ({ coachId: me.rec?.coach?.id || null, name: me.rec?.coach?.name || 'Coach', deviceId, gameId }),
+    onChange: (list) => { if (live === me) { me.here = list; tick(); } },
+  });
   me.onVisible = () => { if (document.visibilityState === 'visible' && live === me) { me.sub.kick(); tick(); } };
   document.addEventListener('visibilitychange', me.onVisible);
   return root;
@@ -191,7 +205,10 @@ async function reload() {
   me.data = t;
   me.game = t ? t.data.games.find((g) => g.id === me.gameId) : null;
   if (me.game) {
-    me.events = t.eventsByGame[me.gameId] || [];
+    me.raw = await gameRawEvents(me.gameId);
+    if (live !== me) return;
+    me.events = resolveEvents(me.raw);
+    me.roles = gameRoleState(rec, me.game, me.raw);
     me.lookup = makeRosterLookup(t.data);
     me.goalies = designatedGoalies(me.gameId, t.data.lineups, me.events);
     me.byId = new Map(t.data.players.map((p) => [p.id, p]));
@@ -230,6 +247,10 @@ function tick() {
     return;
   }
   const s = compute();
+  if (me.roles?.mine.has('Clock') && s.clock.phase === 'live' && s.clock.remaining <= 0 && !me.ending) {
+    me.ending = true;
+    record('clock', { type: 'periodEnd', period: s.clock.period, gameClock: 0 }).finally(() => { me.ending = false; });
+  }
   const key = structureKey(s);
   if (key !== me.key) {
     me.key = key;
@@ -252,7 +273,8 @@ function structureKey(s) {
   const flags = [...s.players.values()].map((p) => `${p.id}:${p.flag || ''}:${p.availableNow ? 1 : 0}`).join(',');
   const due = Object.entries(s.onField).map(([slot, id]) => `${slot}=${id}:${shiftColor(s.players.get(id)?.shiftLen || 0, me.data.data.team.defaults.rotation)}`).join(',');
   const pend = (me.rec?.pendingNotes || []).length;
-  return [s.clock.phase, s.clock.period, s.clock.running, due, flags, me.events.length, pend, me.conn === 'denied'].join('|');
+  const here = Object.values(byCoach(me.here || [])).map((m) => `${m.coachId}${m.here ? 1 : 0}`).join();
+  return [[...(me.roles?.mine || [])].join('+'), here, s.clock.phase, s.clock.period, s.clock.running, due, flags, me.events.length, pend, me.conn === 'denied'].join('|');
 }
 
 const periodLabel = (p) => periodShort(live.data.data.tournament, p);
@@ -278,10 +300,211 @@ function statusLine(me) {
 }
 
 function roleNote() {
-  const roles = myRoles(live.rec, live.game);
-  const active = roles.filter((r) => r !== 'Viewer');
-  if (!active.length) return null;
-  return h('p.small.muted.center', `Your role this game: ${roles.join(' + ')}. Recording from this phone comes in a later update; for now the host phone records everything.`);
+  const me = live;
+  const rs = me.roles;
+  const coachName = (id) => roomCoaches(me.rec).find((c) => c.id === id)?.name || 'another coach';
+  const marks = byCoach(me.here || []);
+  const others = roomCoaches(me.rec).filter((c) => c.id !== me.rec?.coach?.id && marks[c.id]);
+  return h('div.roles-line',
+    others.length ? h('div.here-line.small', h('span.muted', 'Here: '), others.map((c) => {
+      const roles = ['Stats', 'Clock'].filter((r) => rs?.holders[r] === c.id);
+      return h(`span.here-chip${marks[c.id].here ? '.on' : ''}`, `${marks[c.id].here ? '● ' : '○ '}${c.name}${marks[c.id].host ? ' (host)' : ''}${roles.length ? ` (${roles.join(' + ')})` : ''}`);
+    })) : null,
+    (rs?.movedAway || []).map((r) => h('div.banner.warn.role-banner', h('span', `${r} moved to ${coachName(rs.holders[r])}. This phone stopped recording ${r === 'Stats' ? 'stats' : 'the clock'}.`))));
+}
+
+// ---------------------------------------------------------------- recording (Stage 3)
+
+const r1 = (x) => Math.round(x * 10) / 10;
+
+async function record(kind, payload) {
+  const me = live;
+  const ev = await addCoachEvent(me.room, me.gameId, kind, payload);
+  if (live === me) await reload();
+  return ev;
+}
+
+const playLabel = (type) => {
+  const fs = live.data.data.tournament.formatSettings;
+  const k = KEY_PLAYS.find((x) => x.id === type);
+  if (k) return fs.restartLabel === 'Draw' && k.drawLabel ? k.drawLabel : k.label;
+  const custom = (live.data.data.team.defaults.customPlays || []).find((x) => x.id === type);
+  return custom ? custom.label : { goal: 'Goal', assist: 'Assist', oppGoal: 'Opp goal' }[type] || type;
+};
+
+/** Pick a player: on-field tiles first, Other for the whole roster. */
+function pickPlayer(title, s, { exclude = [], extra = null } = {}) {
+  const me = live;
+  return sheet(title, (close) => {
+    const body = h('div.stack');
+    const onField = Object.entries(s.onField).filter(([, id]) => id && !exclude.includes(id));
+    const showField = () => body.replaceChildren(...[
+      h('div.pick-grid', onField.map(([slot, id]) => h('button.pick-tile', { type: 'button', onclick: () => close(id) },
+        h('span.pk-slot', slot === 'G' ? 'Goalie' : slot), h('span.pk-jersey', jersey(me.byId.get(id))), h('span.pk-name', displayName(me.byId.get(id) || {}))))),
+      extra ? extra(close) : null,
+      h('button.btn.block', { type: 'button', onclick: showAll }, 'Other (full roster)'),
+    ].filter(Boolean));
+    const showAll = () => body.replaceChildren(
+      h('div.list', me.data.data.players.filter((p) => !exclude.includes(p.id)).map((p) => h('button.list-item', { type: 'button', onclick: () => close(p.id) },
+        h('span.jersey', p.jersey || '–'), h('div.grow.pname', displayName(p))))),
+      h('button.btn.block', { type: 'button', onclick: showField }, 'Back to the field'));
+    showField();
+    return body;
+  }, { wide: true });
+}
+
+function stamp(s) {
+  return { period: s.clock.period, gameClock: r1(Math.max(0, s.clock.remaining)), onField: Object.values(s.onField), batchId: uuid() };
+}
+
+async function goal() {
+  const s = compute();
+  if (s.clock.phase !== 'live') { toast('The period hasn’t started.'); return; }
+  const st = stamp(s);
+  const scorer = await pickPlayer('Goal: who scored?', s);
+  if (!scorer) return;
+  const g = await record('stat', { ...st, type: 'goal', playerId: scorer });
+  const assister = await pickPlayer(`Goal by ${displayName(live.byId.get(scorer) || {})}: assist?`, s, {
+    exclude: [scorer],
+    extra: (close) => h('button.btn.primary.block', { type: 'button', onclick: () => close('none') }, 'No assist'),
+  });
+  if (assister && assister !== 'none') await record('stat', { ...st, type: 'assist', playerId: assister, linkedGoalId: g.id });
+  const sc = computeStats(live.events).score;
+  toast(`Goal ${displayName(live.byId.get(scorer) || {})}. ${sc.us}–${sc.them}`);
+}
+
+async function oppGoalHere() {
+  const s = compute();
+  if (s.clock.phase !== 'live') { toast('The period hasn’t started.'); return; }
+  await record('stat', { ...stamp(s), type: 'oppGoal', playerId: null });
+  const sc = computeStats(live.events).score;
+  toast(`Opponent goal. ${sc.us}–${sc.them}`);
+}
+
+async function keyPlayHere(type) {
+  const s = compute();
+  if (s.clock.phase !== 'live') { toast('The period hasn’t started.'); return; }
+  const st = stamp(s);
+  const pid = type === 'save' && s.onField.G ? s.onField.G : await pickPlayer(`${playLabel(type)}: which player?`, s);
+  if (!pid) return;
+  await record('stat', { ...st, type, playerId: pid });
+  toast(`${playLabel(type)}: ${displayName(live.byId.get(pid) || {})}`);
+}
+
+/** Undo this phone's last goal/play (or clock action). */
+async function undoMine(kind) {
+  const me = live;
+  const dev = await myDeviceId();
+  const mine = me.events.filter((e) => e.deviceId === dev && e.kind === kind);
+  const batch = kind === 'stat' ? lastUndoable(mine) : mine.filter((e) => e.type !== 'shotReset').slice(-1);
+  if (!batch.length) { toast('Nothing to undo.'); return; }
+  for (const e of batch) await record('correction', { targetId: e.id, action: 'void', changes: {}, role: kind === 'stat' ? 'Stats' : 'Clock' });
+  toast('Undone.');
+}
+
+function describeStat(e) {
+  const n = (id) => (id ? `${jersey(live.byId.get(id))} ${displayName(live.byId.get(id) || {})}` : '');
+  if (e.type === 'goal') {
+    const a = live.events.find((x) => x.kind === 'stat' && x.type === 'assist' && x.linkedGoalId === e.id);
+    return `Goal ${n(e.playerId)}${a ? ` (assist ${n(a.playerId)})` : ''}`;
+  }
+  if (e.type === 'oppGoal') return 'Opponent goal';
+  return `${playLabel(e.type)} ${n(e.playerId)}`;
+}
+
+function statsPanel(s) {
+  const me = live;
+  const defaults = me.data.data.team.defaults;
+  const order = [...KEY_PLAYS.map((k) => k.id), ...(defaults.customPlays || []).map((x) => x.id)];
+  const shown = order.filter((id) => (defaults.keyPlays || []).includes(id));
+  const recent = me.events.filter((e) => e.kind === 'stat' && e.type !== 'assist').slice(-4).reverse();
+  return h('div.card.stack.role-panel',
+    h('h3', 'Stats'),
+    h('div.action-row',
+      h('button.btn.opp-btn', { type: 'button', onclick: oppGoalHere }, 'Opp goal'),
+      h('button.goal-btn', { type: 'button', onclick: goal }, 'GOAL'),
+      h('button.undo-btn', { type: 'button', onclick: () => undoMine('stat'), 'aria-label': 'Undo this phone’s last goal or play' }, h('span', '↶'), h('span', 'Undo'))),
+    shown.length ? h('div.play-row', shown.map((id) => h('button.play-btn', { type: 'button', onclick: () => keyPlayHere(id) }, playLabel(id)))) : null,
+    recent.length ? h('div.list', recent.map((e) => h('div.list-item',
+      h('span.mono.log-time', `${periodLabel(e.period)} ${mmss(e.gameClock)}`), h('div.grow', describeStat(e))))) : null);
+}
+
+function clockSheetHere() {
+  const s = compute();
+  if (s.clock.phase !== 'live') return;
+  const L = live.game.periodLengthSec;
+  return sheet('Game clock', (close) => {
+    const input = h('input', { type: 'text', inputmode: 'numeric', 'data-time': '1', placeholder: mmss(Math.ceil(s.clock.remaining)), 'data-noautofocus': '' });
+    const set = async (v) => {
+      const st = compute();
+      await record('clock', { type: 'sync', period: st.clock.period, gameClock: r1(Math.max(0, Math.min(L, v))) });
+      close();
+    };
+    return [
+      h('p.small.muted', 'Keep the app in step with the horn. Every phone follows this clock.'),
+      h('div.row',
+        h('button.btn.grow', { type: 'button', onclick: () => set(compute().clock.remaining + 5) }, '+5 s'),
+        h('button.btn.grow', { type: 'button', onclick: () => set(compute().clock.remaining - 5) }, '−5 s')),
+      field('Or type the exact time on the scoreboard', input),
+      h('button.btn.primary.block', { type: 'button', onclick: () => { const v = parseMmss(input.value); if (Number.isFinite(v)) set(v); else input.focus(); } }, 'Set clock'),
+      h('button.btn.danger.block', {
+        type: 'button',
+        onclick: async () => {
+          const st = compute();
+          await record('clock', { type: 'sync', period: st.clock.period, gameClock: 0 });
+          await record('clock', { type: 'periodEnd', period: st.clock.period, gameClock: 0 });
+          close();
+        },
+      }, `End ${periodLabel(s.clock.period)} now`),
+    ];
+  });
+}
+
+function clockPanel(s) {
+  const me = live;
+  const fs = me.data.data.tournament.formatSettings;
+  const ph = s.clock.phase;
+  const L = me.game.periodLengthSec;
+  const next = ph === 'pre' ? 1 : (s.clock.period || 0) + 1;
+  const parts = [h('h3', 'Clock')];
+  if (ph === 'pre' || ph === 'break') {
+    parts.push(h('button.btn.primary.block.go-big', {
+      type: 'button',
+      onclick: async () => { await record('clock', { type: 'periodStart', period: next, gameClock: L, batchId: uuid() }); toast(`${periodLabel(next)} started.`); },
+    }, `Start ${periodLabel(next)} at the horn`),
+    h('p.small.muted.center', { style: { margin: 0 } }, 'Tap the moment the game clock starts. The host phone puts the planned lineup on the field.'));
+  }
+  if (ph === 'live') {
+    parts.push(h('div.row',
+      h('button.btn.grow', { type: 'button', onclick: clockSheetHere }, 'Adjust clock'),
+      fs.clockMode === 'stop' ? h('button.btn.grow', {
+        type: 'button', class: s.clock.running ? 'danger' : 'primary',
+        onclick: async () => { const st = compute(); await record('clock', { type: st.clock.running ? 'stop' : 'start', period: st.clock.period, gameClock: r1(st.clock.remaining) }); },
+      }, s.clock.running ? 'Stop' : 'Start') : null,
+      h('button.undo-btn', { type: 'button', onclick: () => undoMine('clock'), 'aria-label': 'Undo this phone’s last clock action' }, h('span', '↶'), h('span', 'Undo'))));
+    if (fs.shotClockOn) {
+      const digits = h('span.shot-digits');
+      const btn = h('button.shot-big.shot-wide', { type: 'button', 'aria-label': 'Shot clock. Press to reset.' }, h('span.shot-label', 'Shot ⟲'), digits);
+      me.updaters.push((st) => {
+        if (!st) return;
+        const len = fs.shotClockSec;
+        const left = st.clock.shotT == null ? len : Math.max(0, len - (st.clock.T - st.clock.shotT));
+        digits.textContent = String(Math.ceil(left));
+        btn.classList.toggle('warn', left <= 10 && left > 5);
+        btn.classList.toggle('bad', left <= 5 && left > 0);
+        btn.classList.toggle('expired', st.clock.shotT != null && left <= 0);
+      });
+      btn.addEventListener('pointerdown', async (e) => {
+        e.preventDefault();
+        const st = compute();
+        if (st.clock.phase !== 'live') return;
+        btn.classList.add('flash'); setTimeout(() => btn.classList.remove('flash'), 250);
+        await record('clock', { type: 'shotReset', period: st.clock.period, gameClock: r1(st.clock.remaining) });
+      });
+      parts.push(btn);
+    }
+  }
+  return h('div.card.stack.role-panel', parts);
 }
 
 function build(s) {
@@ -305,8 +528,15 @@ function build(s) {
     h('a.btn', { href: VIEW_SOURCE.gameHref(me.game.id) }, 'Game report'),
     h('a.btn', { href: `#/view/s/${me.room}` }, tour.kind === 'season' ? 'Season' : 'Tournament'));
 
+  const clockP = me.roles?.mine.has('Clock') && ph !== 'final' ? clockPanel(s) : null;
+  const statsP = me.roles?.mine.has('Stats') && ph === 'live' ? statsPanel(s) : null;
+  if (clockP) {
+    // The Clock phone: tap the big clock to adjust it.
+    clockEl.classList.add('tappable');
+    clockEl.addEventListener('click', clockSheetHere);
+  }
   if (ph === 'pre') {
-    return h('div', header, statusLine(me), roleNote(), h('div.card.empty', 'The game hasn’t started yet.'), notesCard(), links);
+    return h('div', header, statusLine(me), roleNote(), clockP, clockP ? null : h('div.card.empty', 'The game hasn’t started yet.'), notesCard(), links);
   }
   if (ph === 'final') {
     return h('div', header, statusLine(me),
@@ -322,7 +552,9 @@ function build(s) {
     header,
     statusLine(me),
     roleNote(),
-    breakNote,
+    clockP,
+    statsP,
+    clockP && ph === 'break' ? null : breakNote,
     ph === 'live' ? h('div.field-area', rows.map((r) => h('div.field-row', r.map((slot) => tile(slot, s.onField[slot])))),
       h('div.field-row', tile('G', s.onField.G))) : null,
     ph === 'live' ? breakList(s) : null,

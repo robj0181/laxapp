@@ -4,8 +4,8 @@ import { saveTeam } from '../data.js';
 import { applyTheme, contrastWarnings } from '../theme.js';
 import { COLOR_PRESETS, FORMATS, KEY_PLAYS, ROLES } from '../defaults.js';
 import { mmss, parseMmss, formatDateTime } from '../format.js';
-import { getMeta } from '../db.js';
-import { getDeviceId } from '../events.js';
+import { getMeta, setMeta } from '../db.js';
+import { getDeviceId, setMyCoachCache } from '../events.js';
 import { shareBackup, readBackupFile, restoreBackup } from '../backup.js';
 import { uuid } from '../ids.js';
 import { refresh, APP_VERSION, appState } from '../app.js';
@@ -23,14 +23,15 @@ export async function render({ team }) {
     if (rerender) await refresh();
   };
 
-  const [lastBackupAt, persisted, deviceId] = await Promise.all([
-    getMeta('lastBackupAt'), getMeta('persisted'), getDeviceId(),
+  const [lastBackupAt, persisted, deviceId, myCoachId] = await Promise.all([
+    getMeta('lastBackupAt'), getMeta('persisted'), getDeviceId(), getMeta('myCoachId', null),
   ]);
 
   return h('div',
     teamSection(team, save),
     colorSection(team, save),
     coachSection(team, save),
+    thisPhoneSection(team, myCoachId),
     formatSection(team, save),
     timeSection(team, save),
     keyPlaySection(team, save),
@@ -421,4 +422,23 @@ async function multiPhoneSection() {
         },
       }, 'Delete all cloud copies') : null),
   );
+}
+
+// ---------------------------------------------------------------- This phone is (Stage 3)
+function thisPhoneSection(team, myCoachId) {
+  if (!team.coaches.length) return null;
+  return [
+    h('h3.section-title', 'This phone is'),
+    h('div.card.stack',
+      h('select.note-author', {
+        'aria-label': 'This phone belongs to',
+        value: myCoachId || '',
+        onchange: async (e) => {
+          await setMeta('myCoachId', e.target.value || null);
+          setMyCoachCache(e.target.value || null);
+          toast(e.target.value ? 'Saved.' : 'Cleared.');
+        },
+      }, h('option', { value: '' }, 'Pick your name…'), team.coaches.map((c) => h('option', { value: c.id }, c.name))),
+      h('p.small.muted', 'When you share a season or tournament, this phone shows the controls for your roles in each game (Game setup → Coaches for this game). Roles nobody else is covering stay on this phone.')),
+  ];
 }

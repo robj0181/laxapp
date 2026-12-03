@@ -11,6 +11,8 @@
 //   availability { playerId, available, period, gameClock }
 //   stat       { period, gameClock, type, playerId, linkedGoalId, onField: [] }
 //   note       { text, author, period|null, gameClock|null }   free-text game note
+//   role       { holds, to, from }   a recording role handed over to coach `to` (host only)
+//   (every event may also carry coachId: the coach whose phone wrote it)
 //   correction { targetId, action: void|amend, changes }
 import { tx, EVENT_STORE, META_STORE } from './db.js';
 import { uuid } from './ids.js';
@@ -22,6 +24,7 @@ export const ROLE_FOR_KIND = {
   availability: 'Subs',
   stat: 'Stats',
   note: 'Subs',
+  role: 'Subs',
 };
 
 export const NOTE_MAX = 2000; // characters
@@ -45,10 +48,22 @@ export async function getDeviceId() {
  * Write one event. The event and the device's sequence counter are written in
  * the same transaction, and this resolves only after it has committed.
  */
+let myCoach;
+/** The coach this phone belongs to (Settings → This phone is), stamped on its events. */
+async function myCoachId() {
+  if (myCoach === undefined) {
+    const row = await tx(META_STORE, 'readonly', (s, p) => p(s[META_STORE].get('myCoachId')));
+    myCoach = row ? row.value : null;
+  }
+  return myCoach;
+}
+export function setMyCoachCache(id) { myCoach = id || null; }
+
 export async function appendEvent(gameId, kind, payload, role) {
   if (!gameId) throw new Error('appendEvent: gameId required');
   if (!(kind in ROLE_FOR_KIND) && kind !== 'correction') throw new Error(`Unknown event kind ${kind}`);
   const deviceId = await getDeviceId();
+  const coachId = await myCoachId();
   return tx([EVENT_STORE, META_STORE], 'readwrite', async (s, p) => {
     const row = await p(s[META_STORE].get('eventSeq'));
     const seq = (row ? row.value : 0) + 1;
@@ -61,6 +76,7 @@ export async function appendEvent(gameId, kind, payload, role) {
       seq,
       wallTime: Date.now(),
       kind,
+      ...(coachId ? { coachId } : {}),
     };
     await p(s[META_STORE].put({ key: 'eventSeq', value: seq }));
     await p(s[EVENT_STORE].add(event)); // add(), never put(): ids can't be overwritten
@@ -118,26 +134,44 @@ export function resolveEvents(events) {
     .map((e) => (amends.has(e.id) ? { ...e, ...amends.get(e.id), amended: true } : e));
 }
 
+/** Fields kept from another phone's event, by kind (anything else is dropped). */
+const REMOTE_FIELDS = {
+  note: ['text', 'author', 'period', 'gameClock', 'phase'],
+  stat: ['period', 'gameClock', 'type', 'playerId', 'linkedGoalId', 'onField', 'batchId'],
+  clock: ['type', 'period', 'gameClock', 'batchId'],
+  correction: ['targetId', 'action', 'changes'],
+};
+
+function cleanRemote(gameId, e) {
+  const keep = REMOTE_FIELDS[e.kind];
+  if (!keep || typeof e.id !== 'string' || typeof e.deviceId !== 'string' || !Number.isFinite(e.seq) || !Number.isFinite(e.wallTime)) return null;
+  if (e.kind === 'note' && !(typeof e.text === 'string' && e.text.trim() && e.text.length <= NOTE_MAX)) return null;
+  const ev = {
+    id: e.id, gameId, deviceId: e.deviceId, seq: e.seq, wallTime: e.wallTime, kind: e.kind,
+    role: ['Stats', 'Clock', 'Viewer', 'Subs'].includes(e.role) ? e.role : 'Viewer',
+    ...(typeof e.coachId === 'string' ? { coachId: e.coachId } : {}),
+  };
+  for (const k of keep) if (e[k] !== undefined) ev[k] = e[k];
+  if (e.kind === 'note') {
+    ev.text = e.text.trim();
+    ev.author = typeof e.author === 'string' ? e.author.slice(0, 60) : '';
+  }
+  return ev;
+}
+
 /**
- * Add events written by another phone (a viewer's game note). Only notes are
- * accepted, for the given game, each once. Returns the events added.
+ * Add events written by another phone (notes, and stats/clock events from
+ * a coach holding that role; the caller checks the role). Each is added once.
+ * Returns the events added.
  */
-export async function importNotes(gameId, list) {
-  const ok = list.filter((e) => e && e.kind === 'note' && typeof e.id === 'string' && typeof e.deviceId === 'string'
-    && Number.isFinite(e.seq) && Number.isFinite(e.wallTime) && typeof e.text === 'string' && e.text.trim() && e.text.length <= NOTE_MAX);
+export async function importRemote(gameId, list) {
+  const ok = list.map((e) => (e && typeof e === 'object' ? cleanRemote(gameId, e) : null)).filter(Boolean);
   if (!ok.length) return [];
   const added = await tx(EVENT_STORE, 'readwrite', async (s, p) => {
     const out = [];
-    for (const e of ok) {
-      if (await p(s[EVENT_STORE].get(e.id))) continue;
-      const dup = await p(s[EVENT_STORE].index('device_seq').get([e.deviceId, e.seq]));
-      if (dup) continue;
-      const ev = {
-        id: e.id, gameId, deviceId: e.deviceId, role: 'Viewer', seq: e.seq, wallTime: e.wallTime, kind: 'note',
-        text: e.text.trim(), author: typeof e.author === 'string' ? e.author.slice(0, 60) : '',
-        period: Number.isFinite(e.period) ? e.period : null, gameClock: Number.isFinite(e.gameClock) ? e.gameClock : null,
-        phase: ['pre', 'live', 'break', 'final'].includes(e.phase) ? e.phase : null,
-      };
+    for (const ev of ok) {
+      if (await p(s[EVENT_STORE].get(ev.id))) continue;
+      if (await p(s[EVENT_STORE].index('device_seq').get([ev.deviceId, ev.seq]))) continue;
       await p(s[EVENT_STORE].add(ev));
       out.push(ev);
     }
@@ -145,7 +179,10 @@ export async function importNotes(gameId, list) {
   });
   if (added.length && typeof window !== 'undefined') {
     for (const ev of added) window.dispatchEvent(new CustomEvent('lax:event', { detail: ev }));
-    window.dispatchEvent(new CustomEvent('lax:notes', { detail: { gameId } }));
+    if (added.some((e) => e.kind === 'note')) window.dispatchEvent(new CustomEvent('lax:notes', { detail: { gameId } }));
   }
   return added;
 }
+
+/** Notes from viewer phones (kept for Stage 2 callers). */
+export const importNotes = (gameId, list) => importRemote(gameId, list.filter((e) => e && e.kind === 'note'));

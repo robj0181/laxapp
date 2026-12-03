@@ -28,6 +28,19 @@
               ".write": "auth != null && root.child('games').child($room).child('meta/expiresAt').val() > now && !data.exists() && newData.isString() && newData.val().length < 20000"
             }
           }
+        },
+        "inbox": {
+          "$gid": {
+            ".write": "auth != null && root.child('games').child($room).child('meta/hostUid').val() === auth.uid && !newData.exists()",
+            "$id": {
+              ".write": "auth != null && root.child('games').child($room).child('meta/expiresAt').val() > now && !data.exists() && newData.isString() && newData.val().length < 20000"
+            }
+          }
+        },
+        "presence": {
+          "$uid": {
+            ".write": "auth != null && root.child('games').child($room).child('meta/expiresAt').val() > now && auth.uid === $uid && (!newData.exists() || (newData.isString() && newData.val().length < 2000))"
+          }
         }
       }
     }

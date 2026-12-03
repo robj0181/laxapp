@@ -282,9 +282,24 @@ function coachesCard(game, team) {
     return h('div', h('h3.section-title', 'Coaches for this game'),
       h('p.small.muted', 'Add coaches in Settings to give them roles for each game.'));
   }
+  // One coach per recording role (Subs, Stats, Clock) in a game; any number of Viewers.
   const setRoles = async (coach, roles) => {
     const fresh = await get('games', game.id);
-    await saveGame({ ...fresh, coachRoles: { ...(fresh.coachRoles || {}), [coach.id]: roles } });
+    const next = { ...(fresh.coachRoles || {}), [coach.id]: roles };
+    const moved = [];
+    for (const r of roles.filter((x) => x !== 'Viewer')) {
+      for (const other of coaches) {
+        if (other.id === coach.id) continue;
+        const theirs = gameRoles({ ...fresh, coachRoles: next }, other);
+        if (theirs.includes(r)) {
+          const left = theirs.filter((x) => x !== r);
+          next[other.id] = left.length ? left : ['Viewer'];
+          moved.push(`${r} from ${other.name}`);
+        }
+      }
+    }
+    await saveGame({ ...fresh, coachRoles: next });
+    if (moved.length) toast(`Moved ${moved.join(', ')}.`);
     refresh();
   };
   return h('div',
@@ -304,6 +319,6 @@ function coachesCard(game, team) {
           }, on ? `✓ ${r}` : r);
         })));
     })),
-    h('p.small.muted', 'Roles start from each coach’s defaults in Settings. A coach needs a role to open this game on their phone. Viewer is read-only; Subs, Stats and Clock phones become active in a later update (this phone holds every role until then).'),
+    h('p.small.muted', 'Roles start from each coach’s defaults in Settings. One coach per role (Subs, Stats, Clock); any number of Viewers. A coach needs a role to open this game on their phone. Subs stays on the phone that shares the game; Stats and Clock record from their own phones once the game is shared, and this phone covers any role whose coach hasn’t joined.'),
   );
 }

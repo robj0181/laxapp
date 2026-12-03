@@ -6,7 +6,8 @@
 import { createCloud } from './cloud.js';
 import { decryptJson, encryptJson, longUuid, shortUuid } from './crypto.js';
 import { uuid } from './ids.js';
-import { NOTE_MAX } from './events.js';
+import { NOTE_MAX, ROLE_FOR_KIND } from './events.js';
+import { acceptRemote, roleHolders } from './roles.js';
 import { resolveEvents, compareEvents } from './events.js';
 import { withTeamDefaults } from './defaults.js';
 import { normalizeLineup } from './lineup.js';
@@ -75,7 +76,7 @@ export async function forgetRoom(room) {
 }
 
 let cloud = null;
-function viewerCloud() {
+export function viewerCloud() {
   if (!cloud) {
     cloud = createCloud({
       load: () => run(['meta'], 'readonly', (t) => t.objectStore('meta').get('cloudAuth')).then((r) => (r ? r.value : null)),
@@ -104,20 +105,29 @@ export async function joinRoom({ room, key, payload }) {
 
 const seen = new Map(); // room -> Set of event ids stored
 
-async function storeEvents(rec, entries) {
-  if (!seen.has(rec.room)) seen.set(rec.room, new Set((await roomEvents(rec.room)).map((r) => r.ev.id)));
+// trusted: published by the host (events/). Items from notes/ and inbox/ are
+// checked against the game's roles before they count (see gameResolvedEvents).
+const trustedIds = new Map(); // room -> Set of ids stored as trusted
+
+async function storeEvents(rec, entries, { trusted = false } = {}) {
+  if (!seen.has(rec.room)) {
+    const rows = await roomEvents(rec.room);
+    seen.set(rec.room, new Set(rows.map((r) => r.ev.id)));
+    trustedIds.set(rec.room, new Set(rows.filter((r) => r.trusted !== false).map((r) => r.ev.id)));
+  }
   const have = seen.get(rec.room);
+  const trust = trustedIds.get(rec.room);
   const fresh = [];
   for (const [id, text] of entries) {
-    if (have.has(id) || typeof text !== 'string') continue;
+    if (typeof text !== 'string' || (have.has(id) && (!trusted || trust.has(id)))) continue;
     try {
       const ev = await decryptJson(rec.key, text);
-      fresh.push({ k: `${rec.room}:${ev.id}`, room: rec.room, ev });
+      fresh.push({ k: `${rec.room}:${ev.id}`, room: rec.room, ev, trusted });
     } catch { /* not readable with this key: ignore */ }
   }
   if (!fresh.length) return 0;
   await run(['events'], 'readwrite', (t) => { for (const r of fresh) t.objectStore('events').put(r); });
-  for (const r of fresh) have.add(r.ev.id);
+  for (const r of fresh) { have.add(r.ev.id); if (r.trusted) trust.add(r.ev.id); }
   return fresh.length;
 }
 
@@ -160,12 +170,12 @@ export async function applyRemote(rec, path, data, kind) {
       return false;
     }
     if (typeof data.ctx === 'string') changed = (await storeCtx(rec, data.ctx)) || changed;
-    for (const k of ['events', 'notes']) if (data[k] && typeof data[k] === 'object') changed = (await storeEvents(rec, flatten([k], data[k]))) > 0 || changed;
+    for (const k of ['events', 'notes', 'inbox']) if (data[k] && typeof data[k] === 'object') changed = (await storeEvents(rec, flatten([k], data[k]), { trusted: k === 'events' })) > 0 || changed;
     return changed;
   }
   if (parts[0] === 'ctx' && typeof data === 'string') return storeCtx(rec, data);
-  if (parts[0] === 'events' || parts[0] === 'notes') return (await storeEvents(rec, flatten(parts, data))) > 0;
-  return false;
+  if (['events', 'notes', 'inbox'].includes(parts[0])) return (await storeEvents(rec, flatten(parts, data), { trusted: parts[0] === 'events' })) > 0;
+  return false; // presence and meta are handled elsewhere
 }
 
 /**
@@ -213,21 +223,34 @@ async function viewerDevice() {
 export async function addViewerNote(room, gameId, { text, author, period, gameClock, phase }) {
   const clean = String(text || '').trim().slice(0, NOTE_MAX);
   if (!clean) return null;
+  return addCoachEvent(room, gameId, 'note', { text: clean, author: author || '', period: period ?? null, gameClock: gameClock ?? null, phase: phase || null });
+}
+
+/**
+ * Record an event on this phone (a note, or a stat/clock event when this
+ * coach holds Stats/Clock). Saved here at once, shown at once, and uploaded
+ * (encrypted) when there is signal; the host adds it to the game.
+ */
+export async function addCoachEvent(room, gameId, kind, payload) {
   const rec = await getRoom(room);
   if (!rec?.games?.[gameId]) throw new Error('Wait until the game has loaded.');
   const dev = await viewerDevice();
   dev.seq += 1;
   await run(['meta'], 'readwrite', (t) => t.objectStore('meta').put({ key: 'device', value: dev }));
+  const role = kind === 'note' ? 'Viewer' : kind === 'correction' ? (payload.role || 'Stats') : ROLE_FOR_KIND[kind];
+  const { role: _r, ...rest } = payload;
   const ev = {
-    id: uuid(), gameId, deviceId: dev.deviceId, role: 'Viewer', seq: dev.seq, wallTime: Date.now(),
-    kind: 'note', text: clean, author: author || '', period: period ?? null, gameClock: gameClock ?? null, phase: phase || null,
+    ...rest, id: uuid(), gameId, deviceId: dev.deviceId, role, seq: dev.seq, wallTime: Date.now(), kind,
+    ...(rec.coach?.id ? { coachId: rec.coach.id } : {}),
   };
-  await run(['events'], 'readwrite', (t) => t.objectStore('events').put({ k: `${room}:${ev.id}`, room, ev }));
+  await run(['events'], 'readwrite', (t) => t.objectStore('events').put({ k: `${room}:${ev.id}`, room, ev, trusted: false }));
   if (seen.has(room)) seen.get(room).add(ev.id);
   await updateRoom(room, (cur) => ({ ...cur, pendingNotes: [...(cur.pendingNotes || []), ev] }));
-  await flushNotes(room);
+  flushNotes(room); // don't wait for the network
   return ev;
 }
+
+export const myDeviceId = async () => (await viewerDevice()).deviceId;
 
 const flushing = new Map(); // room -> promise: one upload pass at a time
 
@@ -244,7 +267,7 @@ async function flushNow(room) {
   let rec = await getRoom(room);
   for (const ev of [...(rec?.pendingNotes || [])]) {
     try {
-      await viewerCloud().put(`games/${room}/notes/${ev.gameId}/${ev.id}`, await encryptJson(rec.key, ev));
+      await viewerCloud().put(`games/${room}/${ev.kind === 'note' ? 'notes' : 'inbox'}/${ev.gameId}/${ev.id}`, await encryptJson(rec.key, ev));
     } catch (err) {
       if (!err.denied) break; // no signal: keep it for later
       // Refused: already uploaded, or the game is no longer shared. Either way, stop retrying.
@@ -258,13 +281,47 @@ async function flushNow(room) {
 
 /** Events of one game (from every room of its season/tournament), decrypted, corrections applied. */
 export async function gameResolvedEvents(gameId) {
-  const all = [];
+  return resolveEvents(await gameRawEvents(gameId));
+}
+
+/**
+ * A game's events as received (before corrections): everything the host
+ * published, plus items from other phones that pass the same role check the
+ * host applies (so a stat from a phone without Stats never counts).
+ */
+export async function gameRawEvents(gameId) {
+  const trusted = [];
+  const other = [];
   const ids = new Set();
+  let roles = {};
+  let order = [];
   for (const r of await getRooms()) {
     if (!r.games?.[gameId]) continue;
-    for (const row of await roomEvents(r.room)) if (row.ev.gameId === gameId && !ids.has(row.ev.id)) { ids.add(row.ev.id); all.push(row.ev); }
+    roles = r.games[gameId].roles || roles;
+    order = r.ctx?.coachOrder || order;
+    for (const row of await roomEvents(r.room)) {
+      if (row.ev.gameId !== gameId || ids.has(row.ev.id)) continue;
+      ids.add(row.ev.id);
+      (row.trusted === false ? other : trusted).push(row.ev);
+    }
   }
-  return resolveEvents(all.sort(compareEvents));
+  const out = [...trusted];
+  for (const ev of other.sort(compareEvents)) if (acceptRemote(ev, { rolesByCoach: roles, coachOrder: order, events: out })) out.push(ev);
+  return out.sort(compareEvents);
+}
+
+/** Who holds Stats and Clock in a game, and what this phone's coach holds. */
+export function gameRoleState(rec, game, rawEvents) {
+  const roles = game?.roles || {};
+  const order = rec?.ctx?.coachOrder || Object.keys(roles);
+  const holders = roleHolders(roles, order, rawEvents);
+  const me = rec?.coach?.id || null;
+  const assigned = roleHolders(roles, order, []);
+  return {
+    holders,
+    mine: new Set(['Stats', 'Clock'].filter((r) => me && holders[r] === me)),
+    movedAway: ['Stats', 'Clock'].filter((r) => me && assigned[r] === me && holders[r] !== me),
+  };
 }
 
 const tag = (id) => shortUuid(id).slice(0, 8);

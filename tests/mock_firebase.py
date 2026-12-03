@@ -101,8 +101,14 @@ def can_write(uid, parts, value):
         return ok_write and ok_val
     if parts[2] == 'ctx' and len(parts) == 3:
         return host == uid
-    if parts[2] in ('events', 'notes') and len(parts) == 4:
+    if parts[2] in ('events', 'notes', 'inbox') and len(parts) == 4:
         return host == uid and value is None   # host deletes one game's copy
+    if parts[2] == 'presence' and len(parts) == 4:
+        exp = meta.get('expiresAt')
+        return isinstance(exp, (int, float)) and exp > now_ms() and parts[3] == uid and (value is None or (isinstance(value, str) and len(value) < 2000))
+    if parts[2] == 'inbox' and len(parts) == 5:
+        exp = meta.get('expiresAt')
+        return isinstance(exp, (int, float)) and exp > now_ms() and get_at(parts) is None and isinstance(value, str) and len(value) < 20000
     if parts[2] == 'events' and len(parts) == 5:
         return host == uid
     if parts[2] == 'notes' and len(parts) == 5:

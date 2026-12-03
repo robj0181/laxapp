@@ -628,3 +628,19 @@ td.amber { color: var(--warn); font-weight: 700; }
 .home-game-name { font-weight: 700; font-size: 17px; }
 .home-more { display: block; padding: 8px 14px 12px; border-top: 1px solid var(--line); text-decoration: none; color: var(--muted); }
 .live-tag { color: var(--ok); font-weight: 800; font-size: 14px; }
+
+/* ---- Stage 3: roles ---- */
+.roles-line { margin: 4px 0 6px; }
+.here-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
+.here-chip { color: var(--muted); white-space: nowrap; }
+.here-chip.on { color: var(--ok); font-weight: 700; }
+.role-banner { margin-top: 6px; }
+.role-note { padding: 8px 4px; }
+.dup-flag { color: var(--warn); font-weight: 700; }
+.role-panel h3 { margin: 0; font-size: 16px; }
+.role-panel .action-row { display: flex; gap: 8px; align-items: stretch; }
+.role-panel .goal-btn { flex: 2; }
+.role-panel .opp-btn, .role-panel .undo-btn { flex: 1; }
+.pick-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.shot-wide { width: 100%; }
+.view-clock.tappable { cursor: pointer; }

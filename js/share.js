@@ -7,7 +7,9 @@
 //   /games/{room}/meta                   {hostUid, expiresAt}   (plain: the rules need it)
 //   /games/{room}/ctx                    encrypted context: ids only, no names
 //   /games/{room}/events/{gameId}/{id}   encrypted game events
-//   /games/{room}/notes/{gameId}/{id}    encrypted notes written by viewers
+//   /games/{room}/notes/{gameId}/{id}    encrypted notes written by coaches' phones
+//   /games/{room}/inbox/{gameId}/{id}    encrypted stats/clock events from coaches' phones (Stage 3)
+//   /games/{room}/presence/{uid}         encrypted "here" marks (Stage 3)
 // Each game's events and notes are deleted from the cloud 7 days after that
 // game ends; the room itself expires 7 days after the last game (the rules
 // refuse reads after that). The room id, the key and all names travel only in
@@ -16,13 +18,15 @@
 // Events are saved on the phone first; the outbox uploads them after, so GO
 // and GOAL never wait for the network.
 import { get as dbGet, getMeta, setMeta, tx, META_STORE } from './db.js';
-import { getGameEvents, importNotes } from './events.js';
+import { getGameEvents, importRemote, getDeviceId } from './events.js';
 import { loadTournament, displayName } from './data.js';
 import { tournamentOwed } from './owed.js';
 import { createCloud, CloudError } from './cloud.js';
 import { cloudConfig } from './cloud-config.js';
 import { encryptJson, decryptJson, randomId, newKeyText, packJson, shortUuid } from './crypto.js';
-import { gameRoles } from './roles.js';
+import { gameRoles, acceptRemote } from './roles.js';
+import { startPresence } from './presence.js';
+import { fillStartingLineup, syncGameStatus } from './gameops.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 export const KEEP_AFTER_GAME = 7 * DAY;
@@ -106,6 +110,7 @@ export function buildContext(data, owed, { skip = [] } = {}) {
     formatSettings: tournament.formatSettings,
     tournamentAvailability: avail,
     players: players.map((p) => ({ id: p.id, defaultSixesPos: p.defaultSixesPos || null, defaultFieldPos: p.defaultFieldPos || null })),
+    coachOrder: (team.coaches || []).map((c) => c.id),
     settings: {
       flags: team.defaults.flags,
       rotation: team.defaults.rotation,
@@ -207,6 +212,7 @@ export async function deleteGameCloud(gameId) {
     const c = hostCloud();
     await c.del(`games/${share.room}/events/${gameId}`);
     await c.del(`games/${share.room}/notes/${gameId}`);
+    await c.del(`games/${share.room}/inbox/${gameId}`);
   }
   await patchShare(game.tournamentId, (cur) => ({ removedGames: [...new Set([...(cur.removedGames || []), gameId])] }));
   scheduleSync(game.tournamentId, 0); // drop it from the context too
@@ -303,6 +309,7 @@ async function runSync(tournamentId) {
       if (exp && exp <= Date.now()) {
         await c.del(`games/${share.room}/events/${g.id}`);
         await c.del(`games/${share.room}/notes/${g.id}`);
+        await c.del(`games/${share.room}/inbox/${g.id}`);
         share = await patchShare(tournamentId, (cur) => ({ removedGames: [...new Set([...(cur.removedGames || []), g.id])] }));
       }
     }
@@ -374,45 +381,96 @@ export function startOutbox() {
   });
 }
 
-// ---------------------------------------------------------------- notes from viewer phones
+// ---------------------------------------------------------------- events from coaches' phones
 
-// Viewers may add game notes (encrypted, write-once) under /notes/{gameId}.
-// The host adds them to its own event log; the outbox then sends them to
-// every viewer with the rest of the game.
-const noteStreams = new Map(); // tournamentId -> stream
+// Coaches' phones send notes (/notes/{gameId}) and, if they hold Stats or
+// Clock for a game, stats and clock events (/inbox/{gameId}). The host adds
+// each to the game's log after checking the writer's role; the outbox then
+// publishes it with everything else. A period started on a Clock phone gets
+// its starting lineup from the host's plan.
+const follows = new Map(); // tournamentId -> {notes, inbox, presence, list}
+
+/** Flatten a stream message under notes/ or inbox/ to [gameId, text] pairs. */
+function flattenGameItems(path, data) {
+  const parts = path.split('/').filter(Boolean);
+  const found = [];
+  if (parts.length === 0) for (const [gid, byId] of Object.entries(data || {})) for (const t of Object.values(byId || {})) found.push([gid, t]);
+  else if (parts.length === 1) for (const [k, t] of Object.entries(data || {})) found.push(k.includes('/') ? [parts[0], t] : [parts[0], t]);
+  else found.push([parts[0], data]);
+  return found;
+}
+
+async function importFromPhones(share, found) {
+  const data = await loadTournament(share.tournamentId);
+  if (!data) return;
+  const games = new Map(data.games.map((g) => [g.id, g]));
+  const coachOrder = (data.team.coaches || []).map((c) => c.id);
+  const byGame = new Map();
+  for (const [gid, text] of found) {
+    if (!games.has(gid) || typeof text !== 'string') continue;
+    try {
+      const ev = await decryptJson(share.key, text);
+      if (ev && ev.gameId === gid) byGame.set(gid, [...(byGame.get(gid) || []), ev]);
+    } catch { /* not from this season or tournament */ }
+  }
+  for (const [gid, list] of byGame) {
+    const game = games.get(gid);
+    const rolesByCoach = Object.fromEntries((data.team.coaches || []).map((c) => [c.id, gameRoles(game, c)]));
+    // Oldest first, so corrections find their targets.
+    list.sort((a, b) => (a.wallTime || 0) - (b.wallTime || 0));
+    const accepted = [];
+    let events = await getGameEvents(gid);
+    for (const ev of list) {
+      if (!acceptRemote(ev, { rolesByCoach, coachOrder, events: [...events, ...accepted] })) continue;
+      accepted.push(ev);
+    }
+    const added = await importRemote(gid, accepted);
+    for (const ev of added.filter((e) => e.kind === 'clock' && e.type === 'periodStart')) {
+      await fillStartingLineup(gid, ev.period, { batchId: ev.batchId });
+    }
+    if (added.some((e) => e.kind === 'clock')) await syncGameStatus(gid);
+  }
+}
+
+let hereGame = null; // the game this phone has open (shown in Who's here)
+export function setHereGame(gameId) { hereGame = gameId || null; for (const f of follows.values()) f.presence?.beat(); }
+
+/** Who's here for a shared season/tournament: [{coachId, name, gameId, at, here}]. */
+export const presenceFor = (tournamentId) => follows.get(tournamentId)?.list || [];
 
 export function followNotes(share) {
-  if (!share || noteStreams.has(share.tournamentId) || share.expiresAt <= Date.now()) return;
+  if (!share || follows.has(share.tournamentId) || share.expiresAt <= Date.now()) return;
+  const f = { list: [] };
+  follows.set(share.tournamentId, f);
   let chain = Promise.resolve();
-  const stream = hostCloud().stream(`games/${share.room}/notes`, {
-    onData: (path, data) => {
-      // Flatten to [gameId, text] whatever level the message is at.
-      const parts = path.split('/').filter(Boolean);
-      const found = [];
-      if (parts.length === 0) for (const [gid, byId] of Object.entries(data || {})) for (const t of Object.values(byId || {})) found.push([gid, t]);
-      else if (parts.length === 1) for (const t of Object.values(data || {})) found.push([parts[0], t]);
-      else found.push([parts[0], data]);
-      chain = chain.then(async () => {
-        const current = await loadTournament(share.tournamentId);
-        const ids = new Set((current?.games || []).map((g) => g.id));
-        const byGame = new Map();
-        for (const [gid, text] of found) {
-          if (!ids.has(gid) || typeof text !== 'string') continue;
-          try {
-            const ev = await decryptJson(share.key, text);
-            if (ev.gameId !== gid) continue;
-            byGame.set(gid, [...(byGame.get(gid) || []), ev]);
-          } catch { /* not from this season or tournament */ }
-        }
-        for (const [gid, list] of byGame) await importNotes(gid, list);
-      }).catch((err) => console.warn('note import failed', err));
-    },
-    onState: (s) => { if (s === 'denied') stopNotes(share.tournamentId); },
+  const onData = (path, data) => {
+    const found = flattenGameItems(path, data);
+    chain = chain.then(() => importFromPhones(share, found)).catch((err) => console.warn('import from phones failed', err));
+  };
+  const onState = (st) => { if (st === 'denied') stopNotes(share.tournamentId); };
+  f.notes = hostCloud().stream(`games/${share.room}/notes`, { onData, onState });
+  f.inbox = hostCloud().stream(`games/${share.room}/inbox`, { onData, onState });
+  getMeta('myCoachId', null).then(async (myId) => {
+    if (!follows.has(share.tournamentId)) return;
+    const data = await loadTournament(share.tournamentId);
+    const me = (data?.team.coaches || []).find((c) => c.id === myId);
+    const deviceId = await getDeviceId();
+    f.presence = startPresence({
+      cloud: hostCloud(), room: share.room, key: share.key,
+      me: () => ({ coachId: myId, name: me?.name || 'Host phone', deviceId, gameId: hereGame, host: true }),
+      onChange: (list) => {
+        f.list = list;
+        window.dispatchEvent(new CustomEvent('lax:presence', { detail: { tournamentId: share.tournamentId, list } }));
+      },
+    });
   });
-  noteStreams.set(share.tournamentId, stream);
 }
 
 function stopNotes(tournamentId) {
-  const s = noteStreams.get(tournamentId);
-  if (s) { s.stop(); noteStreams.delete(tournamentId); }
+  const f = follows.get(tournamentId);
+  if (!f) return;
+  f.notes?.stop();
+  f.inbox?.stop();
+  f.presence?.stop();
+  follows.delete(tournamentId);
 }
