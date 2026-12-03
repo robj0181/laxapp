@@ -4,13 +4,12 @@
 //
 // Leave FIREBASE as null until the project exists; the app then works as a
 // single phone and the sharing buttons explain that sync isn't set up.
-export const FIREBASE = null;
-// export const FIREBASE = {
-//   apiKey: '...',
-//   authDomain: '....firebaseapp.com',
-//   databaseURL: 'https://....firebaseio.com',
-//   projectId: '...',
-// };
+export const FIREBASE = {
+  apiKey: 'AIzaSyBR0hKofn3xgvHCSqXFjksJR7IBXgmKebI',
+  authDomain: 'laxapp-3e693.firebaseapp.com',
+  databaseURL: 'https://laxapp-3e693-default-rtdb.firebaseio.com',
+  projectId: 'laxapp-3e693',
+};
 
 /** Settings in use. Tests can point the app at a local stand-in server. */
 export function cloudConfig() {
