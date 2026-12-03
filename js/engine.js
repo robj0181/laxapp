@@ -286,10 +286,49 @@ export function nextUp(state, { benchIds, posOf, rotation, queued = new Set(), m
 
 // ---------------------------------------------------------------- Undo
 
-/** The last undoable action: the newest sub/slotChange/availability/periodStart batch. */
+/** The last undoable action: the newest sub, goal, play, swap, availability change or period start (whole batch). */
 export function lastUndoable(events) {
-  const cands = events.filter((e) => ['sub', 'slotChange', 'availability'].includes(e.kind) || (e.kind === 'clock' && e.type === 'periodStart'));
+  const cands = events.filter((e) => ['sub', 'slotChange', 'availability', 'stat'].includes(e.kind) || (e.kind === 'clock' && e.type === 'periodStart'));
   if (!cands.length) return [];
   const last = cands.reduce((a, b) => (b.wallTime > a.wallTime || (b.wallTime === a.wallTime && b.seq > a.seq) ? b : a));
   return last.batchId ? events.filter((e) => e.batchId === last.batchId) : [last];
+}
+
+// ---------------------------------------------------------------- Stats
+
+export const STAT_KEYS = ['goals', 'assists', 'points', 'shots', 'foWon', 'foLost', 'gb', 'takeaway', 'causedTO', 'turnover', 'save', 'plusMinus'];
+
+/**
+ * Per-player stats from resolved stat events. Goals count as shots
+ * automatically. Plus/minus: +1 for everyone on the field (goalie included)
+ * when we score, −1 when the opponent scores. Custom plays are counted under
+ * custom[typeId].
+ */
+export function computeStats(events) {
+  const out = new Map();
+  const get = (id) => {
+    if (!out.has(id)) out.set(id, { goals: 0, assists: 0, points: 0, shots: 0, foWon: 0, foLost: 0, gb: 0, takeaway: 0, causedTO: 0, turnover: 0, save: 0, plusMinus: 0, custom: {} });
+    return out.get(id);
+  };
+  const score = { us: 0, them: 0, byPeriod: {} };
+  for (const e of events) {
+    if (e.kind !== 'stat') continue;
+    const per = (score.byPeriod[e.period] = score.byPeriod[e.period] || { us: 0, them: 0 });
+    if (e.type === 'goal') {
+      score.us++; per.us++;
+      if (e.playerId) { const p = get(e.playerId); p.goals++; p.points++; p.shots++; }
+      for (const id of e.onField || []) get(id).plusMinus++;
+    } else if (e.type === 'oppGoal') {
+      score.them++; per.them++;
+      for (const id of e.onField || []) get(id).plusMinus--;
+    } else if (e.type === 'assist') {
+      if (e.playerId) { const p = get(e.playerId); p.assists++; p.points++; }
+    } else if (e.playerId) {
+      const p = get(e.playerId);
+      if (e.type.startsWith('custom:')) p.custom[e.type] = (p.custom[e.type] || 0) + 1;
+      else if (e.type === 'shot') p.shots++;
+      else if (e.type in p) p[e.type]++;
+    }
+  }
+  return { players: out, score };
 }

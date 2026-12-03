@@ -2,7 +2,7 @@
 
 Offline-first web app (PWA) for running substitutions and playing time at lacrosse tournaments. Stage 1: single phone.
 
-**Built so far (Stage 1, steps 0–3)**
+**Built so far (Stage 1, steps 0–4)**
 - Foundation: IndexedDB storage, append-only game event log, offline service worker, JSON backup and import.
 - Settings and Roster: team, colors, coaches, format presets, playing-time settings, key-play buttons; players with first/last name, nickname, jersey and a default position per format (Goalie included).
 - Tournaments: games (add, edit, reorder), tournament availability, owed time, format settings, a lineup grid for every period of every game, per-game positions, start counts with outliers, Auto-plan, and Blue/Gold-style lines (attack, defense and midfield units set once per tournament).
@@ -10,14 +10,17 @@ Offline-first web app (PWA) for running substitutions and playing time at lacros
 
 - Live Game screen: Start at the horn, game clock from timestamps (nudge ±5 s, type the exact time, stop-clock Start/Stop), optional shot clock, field tiles with shift timers (green/amber/red, pulsing when overdue), bench sorted by who is furthest behind, Next up suggestions, sub queue with GO (or one chip at a time), one-tap line changes, goalie subs, swaps, mark a player out, Undo, late-tap backdating, editable event log, automatic end of each period, a simple break screen and final minutes.
 
+- Goals and key plays: GOAL (scorer, then assist or No assist; closes itself after 5 s), Opp goal in one tap, key-play buttons (FO won/lost or Draw won/lost, GB, Shot, Takeaway, Caused turnover, Turnover, Save to the goalie in net, custom plays), a Recent list of the last 5 events to fix, Undo, and the event log. Goals record who was on the field, so plus/minus is automatic.
+- Shot clock: a big bottom-bar button, reset with a thumb press.
+
 Positions are defaults only: any player can be put in any slot, or in goal, for a game, and positions can differ by half.
 
-Next: step 4 (goals and key plays).
+Next: step 5 (halftime / quarter breaks, Summary, owed time carried to the next game).
 
 ## Tests
 
 - `node --test tests/lineup.test.mjs tests/engine.test.mjs`: lineup, Auto-plan and time-engine logic.
-- `python3 tests/smoke.py .`, `python3 tests/step2.py .` and `python3 tests/step3.py .`: browser tests (need Playwright with Chromium; step 3 uses a simulated clock).
+- `python3 tests/smoke.py .`, `python3 tests/step2.py .`, `python3 tests/step3.py .` and `python3 tests/step4.py .`: browser tests (need Playwright with Chromium; step 3 uses a simulated clock).
 
 ## Putting it on GitHub Pages (from Windows)
 

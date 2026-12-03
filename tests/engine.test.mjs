@@ -166,3 +166,27 @@ test('undo takes the whole last batch', () => {
   assert.deepEqual(lastUndoable([...start(1, 0), a, b]).map((e) => e.id).sort(), [a.id, b.id].sort());
   assert.equal(toT(2, L, L), L);
 });
+
+import { computeStats } from '../js/engine.js';
+test('stats: goals count as shots, assists, plus/minus, custom plays, undo of a goal batch', () => {
+  const onA = ['g1', 'a1', 'a2', 'a3', 'd1', 'd2'];
+  const goal = ev('stat', 100, { period: 1, gameClock: 900, type: 'goal', playerId: 'a1', onField: onA, batchId: 'gb1' });
+  const assist = ev('stat', 101, { period: 1, gameClock: 900, type: 'assist', playerId: 'a2', linkedGoalId: goal.id, onField: onA, batchId: 'gb1' });
+  const shot = ev('stat', 120, { period: 1, gameClock: 880, type: 'shot', playerId: 'a1', onField: onA });
+  const opp = ev('stat', 200, { period: 2, gameClock: 500, type: 'oppGoal', playerId: null, onField: ['g2', 'a1', 'a4', 'a5', 'd3', 'd4'] });
+  const save = ev('stat', 210, { period: 2, gameClock: 480, type: 'save', playerId: 'g2', onField: [] });
+  const clear = ev('stat', 220, { period: 2, gameClock: 470, type: 'custom:abc', playerId: 'd3', onField: [] });
+  const s = computeStats(resolveEvents([goal, assist, shot, opp, save, clear]));
+  const a1 = s.players.get('a1');
+  assert.deepEqual([a1.goals, a1.shots, a1.points, a1.plusMinus], [1, 2, 1, 0]);
+  assert.deepEqual([s.players.get('a2').assists, s.players.get('a2').points, s.players.get('a2').plusMinus], [1, 1, 1]);
+  assert.equal(s.players.get('g1').plusMinus, 1);
+  assert.equal(s.players.get('d3').plusMinus, -1);
+  assert.equal(s.players.get('g2').save, 1);
+  assert.equal(s.players.get('d3').custom['custom:abc'], 1);
+  assert.deepEqual([s.score.us, s.score.them], [1, 1]);
+  assert.deepEqual(s.score.byPeriod, { 1: { us: 1, them: 0 }, 2: { us: 0, them: 1 } });
+  // Undo takes the goal and its assist together
+  const batch = lastUndoable([goal, assist]);
+  assert.equal(batch.length, 2);
+});

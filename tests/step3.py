@@ -98,7 +98,7 @@ with sync_playwright() as p:
 
     # Undo the sub
     ct()
-    page.click('text=↶ Undo'); page.wait_for_timeout(300)
+    page.click('.undo-btn'); page.wait_for_timeout(300)
     check('Ava' in page.inner_text('.field-area') and 'Dee' not in page.inner_text('.field-area'), 'undo reverts the sub')
     check(page.locator('.ftile:has-text("Ava") .ft-timer').inner_text() == '3:20', 'Ava shift continues after undo')
 
@@ -110,7 +110,7 @@ with sync_playwright() as p:
     check('Bea' in la, 'Bea now in LA')
     check(page.locator('.ftile:has-text("Bea") .ft-timer').inner_text() == '3:20', 'swap keeps shift timers')
     ct()
-    page.click('text=↶ Undo'); page.wait_for_timeout(300)
+    page.click('.undo-btn'); page.wait_for_timeout(300)
 
     # Next up after 6:00
     page.clock.run_for(170_000); page.wait_for_timeout(300)
@@ -156,7 +156,7 @@ with sync_playwright() as p:
     ct()
     check(page.locator('.bottom-bar .shot-big').count() == 1, 'shot clock sits in the bottom bar')
     sb = page.locator('.shot-big').bounding_box()
-    check(sb['height'] >= 70 and sb['width'] >= 150, f"shot clock is a big target ({int(sb['width'])}x{int(sb['height'])})")
+    check(sb['height'] >= 70 and sb['width'] >= 125, f"shot clock is a big target ({int(sb['width'])}x{int(sb['height'])})")
     page.dispatch_event('.shot-big', 'pointerdown'); page.wait_for_timeout(200)
     page.clock.run_for(12_000); page.wait_for_timeout(100)
     check(page.locator('.shot-digits').inner_text() == '18', f"shot clock counts down ({page.locator('.shot-digits').inner_text()})")

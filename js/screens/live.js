@@ -8,7 +8,8 @@ import {
 } from '../data.js';
 import { get as dbGet } from '../db.js';
 import { appendEvent, amendEvent, voidEvent, getGameEvents, resolveEvents } from '../events.js';
-import { clockAt, computeGame, shiftColor, benchOrder, nextUp, lastUndoable } from '../engine.js';
+import { clockAt, computeGame, shiftColor, benchOrder, nextUp, lastUndoable, computeStats } from '../engine.js';
+import { KEY_PLAYS } from '../defaults.js';
 import {
   makeRosterLookup, slotsFor, slotGroup, slotFits, normalizeLineup, lineGroups,
 } from '../lineup.js';
@@ -51,6 +52,7 @@ export async function render({ params }) {
     lastTouch: 0,
     structKey: '',
     shotHidden: readPref('shotHidden', false),
+    keyPlaysHidden: readPref('keyPlaysHidden', false),
   };
   setHeader({
     title: gameLabel(game, gi),
@@ -166,8 +168,7 @@ function periodLabel(p) {
 }
 
 function score() {
-  const goals = ctx.events.filter((e) => e.kind === 'stat');
-  return { us: goals.filter((e) => e.type === 'goal').length, them: goals.filter((e) => e.type === 'oppGoal').length };
+  return computeStats(ctx.events).score;
 }
 
 // ---- header with clock
@@ -285,6 +286,7 @@ function liveView(s) {
     lines.length ? h('div.line-btns', lines.flatMap((line) => lineGroups(c.tournament.format).map((g) => h('button.line-btn', {
       type: 'button', onclick: () => queueLine(line, g, s),
     }, h('span.line-dot', { style: { background: line.color } }), `${line.name} ${g.label}`)))) : null,
+    recentList(),
     h('h3.section-title', `Bench · ${bench.length}`),
     h('div.bench-grid', bench.map((id) => benchTile(id, queuedIds))),
     outPlayers.length ? h('p.small.muted', `Out: ${outPlayers.map((p) => `${jersey(p)} ${displayName(p)}`).join(', ')}. Long-press a player to mark them out or back in.`) : h('p.small.muted', 'Long-press a player to mark them out (injured) or back in.'),
@@ -383,12 +385,210 @@ function bottomBar() {
       h('div.queue-chips', c.queue.length
         ? c.queue.map((q) => queueChip(q))
         : h('span.small.muted.q-hint', 'Tap a bench player, then the player they replace.')),
+      h('button.undo-btn', { type: 'button', onclick: undo, 'aria-label': 'Undo the last sub, goal or play' }, h('span', '↶'), h('span', 'Undo')),
       h('button.go', { type: 'button', disabled: !c.queue.length, onclick: () => activate(c.queue) }, 'GO')),
     h('div.action-row',
       shotClockButton(),
-      h('button.btn', { type: 'button', onclick: undo }, '↶ Undo'),
-      h('button.btn', { type: 'button', onclick: eventLog }, 'Log')),
+      h('button.goal-btn', { type: 'button', onclick: goalFlow }, 'GOAL'),
+      h('button.btn.opp-btn', { type: 'button', onclick: oppGoal }, 'Opp goal')),
+    keyPlayRow(),
   );
+}
+
+// ---------------------------------------------------------------- goals and key plays
+
+const playLabel = (type) => {
+  const c = ctx;
+  const k = KEY_PLAYS.find((x) => x.id === type);
+  if (k) return c.fs.restartLabel === 'Draw' && k.drawLabel ? k.drawLabel : k.label;
+  const custom = (c.team.defaults.customPlays || []).find((x) => x.id === type);
+  return custom ? custom.label : { goal: 'Goal', assist: 'Assist', oppGoal: 'Opp goal' }[type] || type;
+};
+
+function keyPlayRow() {
+  const c = ctx;
+  if (c.keyPlaysHidden) return null;
+  const order = [...KEY_PLAYS.map((k) => k.id), ...(c.team.defaults.customPlays || []).map((x) => x.id)];
+  const shown = order.filter((id) => (c.team.defaults.keyPlays || []).includes(id));
+  if (!shown.length) return null;
+  return h('div.play-row', shown.map((id) => h('button.play-btn', { type: 'button', onclick: () => keyPlay(id) }, playLabel(id))));
+}
+
+/** Everyone on the field right now, for goal records (plus/minus). */
+function onFieldIds(s) {
+  return Object.values(s.onField);
+}
+
+/**
+ * Pick a player: on-field tiles laid out like the field, plus Other for the
+ * full roster. Resolves with a playerId, or a value from extra buttons.
+ */
+function pickOnField({ title, s, exclude = [], extra = null, autoClose = null }) {
+  const c = ctx;
+  return sheet(title, (close) => {
+    const body = h('div.stack');
+    let timer = null;
+    const done = (v) => { clearInterval(timer); close(v); };
+    const slots = slotsFor(c.tournament.format, c.tournament.format === 'sixes' ? '3-2' : 'field', c.fs.playersOnField);
+    const rows = ['A', 'M', 'D', 'F'].map((g) => slots.filter((x) => slotGroup(x) === g)).filter((r) => r.length);
+    const tile = (slot) => {
+      const id = s.onField[slot];
+      if (!id || exclude.includes(id)) return h('div.pick-tile.blank');
+      const p = c.byId.get(id);
+      return h('button.pick-tile', { type: 'button', onclick: () => done(id) },
+        h('span.pk-slot', slot === 'G' ? 'Goalie' : slot), h('span.pk-jersey', jersey(p)), h('span.pk-name', displayName(p)));
+    };
+    const showField = () => {
+      body.replaceChildren(...[
+        ...rows.map((r) => h('div.pick-row', r.map(tile))),
+        h('div.pick-row', tile('G')),
+        extra ? extra(done) : null,
+        h('button.btn.block', { type: 'button', onclick: showAll }, 'Other (full roster)'),
+      ].filter(Boolean));
+    };
+    const showAll = () => {
+      clearInterval(timer);
+      body.replaceChildren(
+        h('div.list', c.players.filter((p) => !exclude.includes(p.id)).map((p) => h('button.list-item', { type: 'button', onclick: () => done(p.id) },
+          h('span.jersey', p.jersey || '–'), h('div.grow.pname', displayName(p))))),
+        h('button.btn.block', { type: 'button', onclick: showField }, 'Back to the field'),
+      );
+    };
+    showField();
+    if (autoClose) {
+      let left = autoClose.seconds;
+      const label = body.querySelector('[data-countdown]');
+      timer = setInterval(() => {
+        left -= 1;
+        if (label) label.textContent = `${autoClose.label} (${left})`;
+        if (left <= 0) done(autoClose.value);
+      }, 1000);
+    }
+    return body;
+  }, { wide: true });
+}
+
+async function goalFlow() {
+  const c = ctx;
+  const s = compute();
+  if (s.clock.phase === 'pre') { toast('Start the period first.'); return; }
+  // Stamped at the moment Goal was pressed.
+  const stamp = { period: s.clock.period, gameClock: r1(s.clock.remaining), onField: onFieldIds(s), batchId: uuid() };
+  const scorer = await pickOnField({ title: 'Goal: who scored?', s });
+  if (!scorer) return;
+  const goal = await write('stat', { ...stamp, type: 'goal', playerId: scorer });
+  await reload();
+  const assister = await pickOnField({
+    title: `Goal by ${displayName(c.byId.get(scorer))}: assist?`,
+    s,
+    exclude: [scorer],
+    extra: (done) => h('button.btn.primary.block.no-assist', { type: 'button', 'data-countdown': '', onclick: () => done('none') }, 'No assist (5)'),
+    autoClose: { seconds: 5, value: 'none', label: 'No assist' },
+  });
+  if (assister && assister !== 'none') {
+    await write('stat', { ...stamp, type: 'assist', playerId: assister, linkedGoalId: goal.id });
+    await reload();
+  }
+  const a = assister && assister !== 'none' ? `, assist ${displayName(c.byId.get(assister))}` : '';
+  toast(`Goal ${displayName(c.byId.get(scorer))}${a}. ${score().us}–${score().them}`);
+}
+
+async function oppGoal() {
+  const s = compute();
+  if (s.clock.phase === 'pre') { toast('Start the period first.'); return; }
+  await write('stat', { period: s.clock.period, gameClock: r1(s.clock.remaining), type: 'oppGoal', playerId: null, onField: onFieldIds(s), batchId: uuid() });
+  await reload();
+  const sc = score();
+  toast(`Opponent goal. ${sc.us}–${sc.them}`, { actions: [{ label: 'Undo', onClick: undo }] });
+}
+
+async function keyPlay(type) {
+  const c = ctx;
+  const s = compute();
+  if (s.clock.phase === 'pre') { toast('Start the period first.'); return; }
+  const stamp = { period: s.clock.period, gameClock: r1(s.clock.remaining), onField: onFieldIds(s), batchId: uuid() };
+  let pid = null;
+  if (type === 'save' && s.onField.G) pid = s.onField.G; // 1 tap: credited to the goalie in net
+  else pid = await pickOnField({ title: `${playLabel(type)}: which player?`, s });
+  if (!pid) return;
+  await write('stat', { ...stamp, type, playerId: pid });
+  await reload();
+  toast(`${playLabel(type)}: ${displayName(c.byId.get(pid))}`);
+}
+
+function describeStat(e) {
+  const c = ctx;
+  const n = (id) => (id ? `${jersey(c.byId.get(id))} ${displayName(c.byId.get(id) || {})}` : '');
+  if (e.type === 'goal') {
+    const a = c.events.find((x) => x.kind === 'stat' && x.type === 'assist' && x.linkedGoalId === e.id);
+    return `Goal ${n(e.playerId)}${a ? ` (assist ${n(a.playerId)})` : ' (unassisted)'}`;
+  }
+  if (e.type === 'oppGoal') return 'Opponent goal';
+  return `${playLabel(e.type)} ${n(e.playerId)}`;
+}
+
+function recentList() {
+  const c = ctx;
+  const items = c.events.filter((e) => (e.kind === 'stat' && e.type !== 'assist') || e.kind === 'sub')
+    .filter((e) => !(e.kind === 'sub' && e.gameClock === c.L && !e.playerOut)) // starting lineups
+    .sort((a, b) => b.wallTime - a.wallTime || b.seq - a.seq)
+    .slice(0, 5);
+  if (!items.length) return null;
+  const n = (id) => `${jersey(c.byId.get(id))} ${displayName(c.byId.get(id) || {})}`;
+  return h('div.recent',
+    h('h3.section-title', 'Recent'),
+    h('div.list', items.map((e) => h('button.list-item.recent-item', { type: 'button', onclick: () => (e.kind === 'sub' ? editSub(e) : editStat(e)) },
+      h('span.mono.log-time', `${periodLabel(e.period)} ${mmss(e.gameClock)}`),
+      h('div.grow', e.kind === 'sub' ? `${n(e.playerIn)} in at ${e.slot}${e.playerOut ? ` for ${n(e.playerOut)}` : ''}` : describeStat(e)),
+      h('span.small.muted', 'Fix')))));
+}
+
+async function editStat(e) {
+  const c = ctx;
+  const assist = e.type === 'goal' ? c.events.find((x) => x.kind === 'stat' && x.type === 'assist' && x.linkedGoalId === e.id) : null;
+  const opts = (sel, allowNone) => [
+    allowNone ? h('option', { value: '' }, 'No assist') : null,
+    ...c.players.map((p) => h('option', { value: p.id, selected: p.id === sel }, `${jersey(p)} ${displayName(p)}`)),
+  ];
+  const r = await sheet(`Fix: ${describeStat(e)}`, (close) => {
+    const t = h('input', { type: 'text', inputmode: 'numeric', value: mmss(e.gameClock), 'data-noautofocus': '' });
+    const who = e.type === 'oppGoal' ? null : h('select', { value: e.playerId || '' }, opts(e.playerId, false));
+    const ast = e.type === 'goal' ? h('select', { value: assist ? assist.playerId : '' }, opts(assist?.playerId, true)) : null;
+    return [
+      field('Game clock when it happened', t),
+      who ? field(e.type === 'goal' ? 'Scorer' : 'Player', who) : null,
+      ast ? field('Assist', ast) : null,
+      h('div.row.between',
+        h('button.btn.danger', { type: 'button', onclick: () => close({ del: true }) }, 'Delete'),
+        h('button.btn.primary', {
+          type: 'button',
+          onclick: () => {
+            const v = parseMmss(t.value);
+            if (!Number.isFinite(v) || v < 0 || v > c.L) { t.focus(); return; }
+            close({ gameClock: v, playerId: who ? who.value : null, assist: ast ? ast.value : undefined });
+          },
+        }, 'Save')),
+    ];
+  });
+  if (!r) return;
+  if (r.del) {
+    if (!(await confirmSheet('Delete?', `${describeStat(e)} will be removed${e.type === 'goal' ? ', with its assist' : ''}.`, { ok: 'Delete', danger: true }))) return;
+    await voidEvent(e);
+    if (assist) await voidEvent(assist);
+  } else {
+    const ch = {};
+    if (r.gameClock !== e.gameClock) ch.gameClock = r.gameClock;
+    if (r.playerId && r.playerId !== e.playerId) ch.playerId = r.playerId;
+    if (Object.keys(ch).length) await amendEvent(e, ch);
+    if (e.type === 'goal' && r.assist !== undefined) {
+      if (assist && !r.assist) await voidEvent(assist);
+      else if (assist && r.assist !== assist.playerId) await amendEvent(assist, { playerId: r.assist });
+      else if (!assist && r.assist) {
+        await write('stat', { period: e.period, gameClock: ch.gameClock ?? e.gameClock, onField: e.onField, batchId: e.batchId, type: 'assist', playerId: r.assist, linkedGoalId: e.id });
+      }
+    }
+  }
+  await reload();
 }
 
 /**
@@ -401,7 +601,7 @@ function shotClockButton() {
   if (!c.fs.shotClockOn || c.shotHidden) return null;
   const digits = h('span.shot-digits');
   const btn = h('button.shot-big', { type: 'button', 'aria-label': 'Shot clock. Press to reset.' },
-    h('span.shot-label', 'Shot · press to reset'), digits);
+    h('span.shot-label', 'Shot ⟲'), digits);
   c.updaters.push((st) => {
     const len = c.fs.shotClockSec;
     const left = st.clock.shotT == null ? len : Math.max(0, len - (st.clock.T - st.clock.shotT));
@@ -505,18 +705,22 @@ function finalView(s) {
 
 function minutesTable(s, withPar) {
   const c = ctx;
+  const st = computeStats(c.events);
+  const pm = (v) => (!v ? '0' : v > 0 ? `+${v}` : `−${-v}`);
   const rows = c.players.filter((p) => {
     const t = s.players.get(p.id);
     return t && (t.fieldNow || t.goalieNow || t.availableNow);
   });
   return h('div.table-wrap', h('table',
-    h('thead', h('tr', ['#', 'Player', 'Field', 'Goal', 'Shifts', withPar ? 'vs par' : null].filter(Boolean).map((x) => h('th', x)))),
+    h('thead', h('tr', ['#', 'Player', 'Field', 'In goal', 'Shifts', 'G', 'A', '+/−', withPar ? 'vs par' : null].filter(Boolean).map((x) => h('th', x)))),
     h('tbody', rows.map((p) => {
       const t = s.players.get(p.id);
       const shifts = t.shifts.filter((x) => !x.goalie).length;
       return h('tr',
         h('td', p.jersey || ''), h('td', displayName(p)), h('td.mono', mmss(t.fieldNow)), h('td.mono', t.goalieNow ? mmss(t.goalieNow) : ''),
         h('td.mono', String(shifts)),
+        h('td.mono', String(st.players.get(p.id)?.goals || '')), h('td.mono', String(st.players.get(p.id)?.assists || '')),
+        h('td.mono', pm(st.players.get(p.id)?.plusMinus)),
         withPar ? h('td.mono', { class: t.flag || '' }, t.par == null ? '—' : `${t.deficit > 0 ? '−' : '+'}${mmss(Math.abs(t.deficit))}`) : null);
     }))));
 }
@@ -640,7 +844,8 @@ async function undo() {
   for (const e of batch) await voidEvent(e);
   await reload();
   const e = batch[0];
-  const what = e.kind === 'clock' ? `${periodLabel(e.period)} start`
+  const what = e.kind === 'stat' ? describeStat(e)
+    : e.kind === 'clock' ? `${periodLabel(e.period)} start`
     : e.kind === 'slotChange' ? 'swap'
       : e.kind === 'availability' ? 'availability change'
         : batch.length === 1 ? `sub (${displayName(c.byId.get(e.playerIn) || {})} in)` : `${batch.length} subs`;
@@ -729,13 +934,15 @@ async function menu() {
   if (!c) return;
   const s = compute();
   const r = await sheet('Game', (close) => [
-    h('button.btn.block', { type: 'button', onclick: () => close('log') }, 'Event log (edit or delete subs)'),
+    h('button.btn.block', { type: 'button', onclick: () => close('log') }, 'Event log (edit or delete subs, goals, plays)'),
+    h('button.btn.block', { type: 'button', onclick: () => close('plays') }, c.keyPlaysHidden ? 'Show key-play buttons' : 'Hide key-play buttons'),
     s.clock.phase === 'live' ? h('button.btn.block', { type: 'button', onclick: () => close('end') }, `End ${periodLabel(s.clock.period)} now`) : null,
     c.fs.shotClockOn ? h('button.btn.block', { type: 'button', onclick: () => close('shot') }, c.shotHidden ? 'Show shot clock' : 'Hide shot clock') : null,
     h('a.btn.block', { href: `#/g/${c.game.id}` }, 'Game setup (plan next period)'),
     h('p.small.muted', c.wakeLockOk === false ? 'This phone didn’t allow keeping the screen awake; set Auto-Lock to Never in iPhone Settings during games.' : 'The screen stays awake on this page.'),
   ]);
   if (r === 'log') eventLog();
+  if (r === 'plays') { c.keyPlaysHidden = !c.keyPlaysHidden; writePref('keyPlaysHidden', c.keyPlaysHidden); build(); }
   if (r === 'shot') { c.shotHidden = !c.shotHidden; writePref('shotHidden', c.shotHidden); build(); }
   if (r === 'end' && await confirmSheet(`End ${periodLabel(s.clock.period)}?`, 'Use this if the horn went before the app’s clock reached 0:00. The clock is set to 0:00 and every shift closes.', { ok: 'End period' })) {
     await endPeriod(compute(), true);
@@ -744,26 +951,29 @@ async function menu() {
 
 async function eventLog() {
   const c = ctx;
-  const list = c.events.filter((e) => ['sub', 'slotChange', 'availability', 'clock'].includes(e.kind) && !(e.kind === 'clock' && e.type === 'shotReset'));
+  const list = c.events.filter((e) => ['sub', 'slotChange', 'availability', 'clock', 'stat'].includes(e.kind)
+    && !(e.kind === 'clock' && e.type === 'shotReset') && !(e.kind === 'stat' && e.type === 'assist'));
   const name = (id) => (id ? `${jersey(c.byId.get(id))} ${displayName(c.byId.get(id) || {})}` : '—');
   const describe = (e) => {
     if (e.kind === 'clock') return { periodStart: 'Period start', periodEnd: 'Period end', sync: `Clock set to ${mmss(e.gameClock)}`, stop: 'Clock stopped', start: 'Clock started' }[e.type] || e.type;
     if (e.kind === 'slotChange') return `Swap: ${Object.entries(e.assignments).map(([s, id]) => `${name(id)} → ${s}`).join(', ')}`;
     if (e.kind === 'availability') return `${name(e.playerId)} marked ${e.available ? 'available' : 'out'}`;
+    if (e.kind === 'stat') return describeStat(e);
     return `${name(e.playerIn)} in at ${e.slot}${e.playerOut ? `, ${name(e.playerOut)} out` : ''}`;
   };
   const sorted = [...list].sort((a, b) => (b.period - a.period) || (a.gameClock - b.gameClock) || (b.wallTime - a.wallTime));
   const r = await sheet('Event log', (close) => [
-    sorted.length ? h('div.list', sorted.map((e) => h(e.kind === 'sub' ? 'button.list-item' : 'div.list-item', {
-      type: e.kind === 'sub' ? 'button' : null,
-      onclick: e.kind === 'sub' ? () => close(e) : null,
+    sorted.length ? h('div.list', sorted.map((e) => h(['sub', 'stat'].includes(e.kind) ? 'button.list-item' : 'div.list-item', {
+      type: ['sub', 'stat'].includes(e.kind) ? 'button' : null,
+      onclick: ['sub', 'stat'].includes(e.kind) ? () => close(e) : null,
     },
     h('span.mono.log-time', `${periodLabel(e.period)} ${mmss(e.gameClock ?? 0)}`),
     h('div.grow', h('div', describe(e)), e.amended ? h('div.small.muted', 'edited') : null),
-    e.kind === 'sub' ? h('span.small.muted', 'Edit') : null))) : h('p.muted', 'No events yet.'),
-    h('p.small.muted', 'Tap a sub to change its time or player, or delete it. All times recalculate immediately.'),
+    ['sub', 'stat'].includes(e.kind) ? h('span.small.muted', 'Edit') : null))) : h('p.muted', 'No events yet.'),
+    h('p.small.muted', 'Tap a sub, goal or play to change its time or player, or delete it. Everything recalculates immediately.'),
   ]);
   if (r && r.kind === 'sub') editSub(r);
+  if (r && r.kind === 'stat') editStat(r);
 }
 
 async function editSub(e) {
