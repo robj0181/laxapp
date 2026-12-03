@@ -15,6 +15,10 @@ export class CloudError extends Error {
 }
 
 const REFRESH_MARGIN_MS = 5 * 60 * 1000;
+// Firebase sends something (at least a keep-alive) about every 30 s. A phone
+// that slept can be left with a connection that never delivers again and never
+// reports an error, so silence this long means reconnect. Tests can shorten it.
+const STALE_MS = globalThis.__LAX_STALE_MS__ || 75000;
 
 /**
  * A connection for one phone. store = {load(): auth|null, save(auth)} keeps
@@ -107,13 +111,16 @@ export function createCloud(store) {
     /**
      * Live updates for a path. onData(path, data) is called with Firebase's
      * put/patch messages ('/' = the whole value). onState('live' | 'offline'
-     * | 'denied'). Reconnects by itself; call the returned stop() to end.
+     * | 'denied'). Reconnects by itself (after errors, silence, waking up or
+     * the signal returning); call the returned stop() to end.
      */
     stream(path, { onData, onState }) {
       let es = null;
       let stopped = false;
       let timer = null;
       let backoff = 1000;
+      let gen = 0; // only the newest open() may create a connection
+      let heard = Date.now();
       const setState = (s) => { try { onState && onState(s); } catch { /* ignore */ } };
       const retry = (forceToken = false) => {
         if (stopped) return;
@@ -123,6 +130,7 @@ export function createCloud(store) {
         backoff = Math.min(backoff * 2, 30000);
       };
       const handle = (kind) => (ev) => {
+        heard = Date.now();
         let msg;
         try { msg = JSON.parse(ev.data); } catch { return; }
         if (!msg) return;
@@ -133,27 +141,44 @@ export function createCloud(store) {
       };
       async function open(forceToken) {
         if (stopped) return;
+        const mine = ++gen;
+        heard = Date.now();
         let a;
-        try { a = await ensure(forceToken); } catch (err) { setState('offline'); retry(); return; }
-        if (stopped) return;
+        try { a = await ensure(forceToken); } catch (err) { if (mine === gen) { setState('offline'); retry(); } return; }
+        if (stopped || mine !== gen) return;
+        if (es) es.close();
         es = new EventSource(urlFor(path, a.idToken));
         es.addEventListener('put', handle('put'));
         es.addEventListener('patch', handle('patch'));
-        es.addEventListener('keep-alive', () => setState('live'));
+        es.addEventListener('keep-alive', () => { heard = Date.now(); setState('live'); });
         es.addEventListener('auth_revoked', () => retry(true));
         es.addEventListener('cancel', () => {
           // Rules refused the read (the game has expired or was deleted).
           setState('denied');
           stopped = true;
+          clearInterval(watchdog);
           if (es) es.close();
         });
         es.onerror = () => { setState('offline'); retry(); };
       }
+      /** Reconnect now (e.g. the phone woke up). */
+      const kick = () => { if (!stopped) { backoff = 1000; clearTimeout(timer); if (es) { es.close(); es = null; } open(false); } };
+      const watchdog = setInterval(() => {
+        if (!stopped && es && Date.now() - heard > STALE_MS) { setState('offline'); kick(); }
+      }, Math.min(10000, STALE_MS / 3));
+      const onVisible = () => { if (document.visibilityState === 'visible') kick(); };
+      const page = typeof document !== 'undefined';
+      if (page) { document.addEventListener('visibilitychange', onVisible); window.addEventListener('online', kick); }
       open(false);
       return {
-        stop() { stopped = true; clearTimeout(timer); if (es) es.close(); },
-        /** Reconnect now (e.g. the phone woke up). */
-        kick() { if (!stopped) { backoff = 1000; clearTimeout(timer); if (es) { es.close(); es = null; } open(false); } },
+        stop() {
+          stopped = true;
+          clearTimeout(timer);
+          clearInterval(watchdog);
+          if (page) { document.removeEventListener('visibilitychange', onVisible); window.removeEventListener('online', kick); }
+          if (es) es.close();
+        },
+        kick,
       };
     },
   };

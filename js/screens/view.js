@@ -39,6 +39,7 @@ export function cleanup() {
   clearInterval(live.timer);
   live.sub?.stop();
   live.presence?.stop();
+  live.wakeLock?.release().catch(() => {});
   document.removeEventListener('visibilitychange', live.onVisible);
   live = null;
 }
@@ -138,8 +139,6 @@ async function seasonPage(room, team) {
   await draw();
   me.sub = follow(room, { onChange: draw, onState: (s) => { if (live === me) { me.conn = s; for (const u of me.updaters || []) u(); } } });
   me.timer = setInterval(() => { for (const u of me.updaters || []) u(); }, 1000);
-  me.onVisible = () => { if (document.visibilityState === 'visible' && live === me) me.sub.kick(); };
-  document.addEventListener('visibilitychange', me.onVisible);
   return root;
 }
 
@@ -195,8 +194,6 @@ async function previewPage(room, gameId, team) {
   await draw();
   me.sub = follow(room, { onChange: draw, onState: (s) => { if (live === me) { me.conn = s; for (const u of me.updaters || []) u(); } } });
   me.timer = setInterval(() => { for (const u of me.updaters || []) u(); }, 1000);
-  me.onVisible = () => { if (document.visibilityState === 'visible' && live === me) me.sub.kick(); };
-  document.addEventListener('visibilitychange', me.onVisible);
   return root;
 }
 
@@ -253,9 +250,19 @@ async function dashboard(room, gameId, team) {
     me: () => ({ coachId: me.rec?.coach?.id || null, name: me.rec?.coach?.name || 'Coach', deviceId, gameId }),
     onChange: (list) => { if (live === me) { me.here = list; tick(); } },
   });
-  me.onVisible = () => { if (document.visibilityState === 'visible' && live === me) { me.sub.kick(); tick(); } };
+  me.onVisible = () => { if (document.visibilityState === 'visible' && live === me) { keepAwake(me); tick(); } };
   document.addEventListener('visibilitychange', me.onVisible);
+  keepAwake(me);
   return root;
+}
+
+// A coach's phone that locks stops saying it's here, so keep the screen on
+// while a game is open (as the host's game screen does).
+async function keepAwake(me) {
+  try {
+    const lock = await navigator.wakeLock?.request('screen');
+    if (live === me) me.wakeLock = lock; else lock?.release().catch(() => {});
+  } catch { /* not allowed on this phone */ }
 }
 
 async function reload() {

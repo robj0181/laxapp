@@ -190,6 +190,10 @@ class Handler(BaseHTTPRequestHandler):
                 if m:
                     m['expiresAt'] = now_ms() - 1000
             return self.reply(200, {'ok': True})
+        if path == '/__admin/stall':
+            # Every stream open now goes silent but stays connected (a phone that slept).
+            STATE['stall'] = STATE.get('stall', 0) + 1
+            return self.reply(200, STATE)
         if path == '/__admin/offline':
             STATE['offline'] = q.get('on', ['1'])[0] == '1'
             return self.reply(200, STATE)
@@ -232,6 +236,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         q = queue.Queue()
+        born = STATE.get('stall', 0)
         with LOCK:
             if not can_read(uid, parts):
                 send('cancel', 'permission denied')
@@ -250,9 +255,11 @@ class Handler(BaseHTTPRequestHandler):
                         if not can_read(uid, parts):
                             send('cancel', 'permission denied')
                             return
-                    send('keep-alive', None)
+                    if STATE.get('stall', 0) == born:
+                        send('keep-alive', None)
                     continue
-                send(kind, data)
+                if STATE.get('stall', 0) == born:
+                    send(kind, data)
         except (BrokenPipeError, ConnectionResetError):
             pass
         finally:

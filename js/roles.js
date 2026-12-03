@@ -3,6 +3,7 @@
 // it isn't combined with the others. Stage 2: roles are recorded and shown;
 // Stats and Clock phones that write events arrive in Stage 3.
 import { ROLES } from './defaults.js';
+import { resolveEvents } from './events.js';
 
 /** A coach's default roles; older records stored a single defaultRole. */
 export function coachRoles(c) {
@@ -41,13 +42,14 @@ export function roleForKind(kind) {
 /**
  * Who holds each recording role in a game: the first coach (in the coach
  * list's order) given that role in Game setup, then any handoffs ('role'
- * events: {holds, to, from}) in the order they happened. null = nobody.
+ * events: {holds, to, from}) in the order they happened. A voided handoff
+ * (Reset game) no longer counts. null = nobody.
  * rolesByCoach: {coachId: [roles]}; coachOrder: [coachId] (list order).
  */
 export function roleHolders(rolesByCoach, coachOrder, events = []) {
   const out = { Subs: null, Stats: null, Clock: null };
   for (const r of RECORDING_ROLES) out[r] = coachOrder.find((id) => (rolesByCoach[id] || []).includes(r)) || null;
-  for (const e of [...events].filter((x) => x.kind === 'role').sort((a, b) => a.wallTime - b.wallTime)) {
+  for (const e of resolveEvents(events).filter((x) => x.kind === 'role')) {
     if (RECORDING_ROLES.includes(e.holds)) out[e.holds] = e.to || null;
   }
   return out;
@@ -62,7 +64,7 @@ export function everHeld(rolesByCoach, coachOrder, events, role) {
 
 /** When a coach's role moved to someone else (wallTime), or null. */
 export function roleMovedAt(events, role, coachId) {
-  const moves = events.filter((e) => e.kind === 'role' && e.holds === role).sort((a, b) => a.wallTime - b.wallTime);
+  const moves = resolveEvents(events).filter((e) => e.kind === 'role' && e.holds === role);
   for (const m of moves) if (m.from === coachId && m.to !== coachId) return m.wallTime;
   return null;
 }

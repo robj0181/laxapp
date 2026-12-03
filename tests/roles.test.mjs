@@ -41,3 +41,12 @@ test('per-game roles and toggling', () => {
   assert.deepEqual(toggleRole(['Subs'], 'Viewer'), ['Viewer']);
   assert.deepEqual(toggleRole(['Viewer'], 'Stats'), ['Stats']);
 });
+
+test('voiding a handoff (Reset game) gives the role back', () => {
+  const rolesByCoach = { rob: ['Subs'], kelly: ['Stats'] };
+  const take = { id: 't', deviceId: 'h', seq: 1, wallTime: 100, kind: 'role', holds: 'Stats', to: 'rob', from: 'kelly' };
+  const reset = { id: 'v', deviceId: 'h', seq: 2, wallTime: 200, kind: 'correction', action: 'void', targetId: 't' };
+  assert.equal(roleHolders(rolesByCoach, ['rob', 'kelly'], [take]).Stats, 'rob');
+  assert.equal(roleHolders(rolesByCoach, ['rob', 'kelly'], [take, reset]).Stats, 'kelly');
+  assert.equal(roleMovedAt([take, reset], 'Stats', 'kelly'), null);
+});

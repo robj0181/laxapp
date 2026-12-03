@@ -151,7 +151,7 @@ function roleState() {
   const out = { mine: new Set(['Subs']), holders, takeover: {}, byMe: {} };
   for (const r of ['Stats', 'Clock']) {
     const who = holders[r];
-    const seen = who && ((c.raw || []).some((e) => e.coachId === who && e.kind !== 'note') || marks[who]?.gameId === c.game.id);
+    const seen = who && ((c.events || []).some((e) => e.coachId === who && e.kind !== 'note') || marks[who]?.gameId === c.game.id);
     const here = who && marks[who]?.here;
     if (!who || who === c.myCoachId || !seen) out.mine.add(r);
     else if (!here) out.takeover[r] = who;
