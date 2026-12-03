@@ -615,3 +615,16 @@ td.amber { color: var(--warn); font-weight: 700; }
 .coach-row { flex-wrap: wrap; align-items: center; }
 .coach-row .role-chips { width: 100%; }
 .nowrap { white-space: nowrap; }
+
+/* ---- Home: active and upcoming games ---- */
+.home-group { padding: 0; overflow: hidden; margin-bottom: 12px; border-left: 6px solid var(--accent); }
+.home-group-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px 10px; text-decoration: none; color: inherit; }
+.home-group-head strong { display: block; font-size: 19px; margin: 1px 0; }
+.home-games { border-top: 1px solid var(--line); }
+.home-game { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-top: 1px solid var(--line); }
+.home-game:first-child { border-top: 0; }
+.home-game.is-live { background: color-mix(in srgb, var(--ok) 12%, var(--surface)); }
+.home-game-link { min-width: 0; text-decoration: none; color: inherit; }
+.home-game-name { font-weight: 700; font-size: 17px; }
+.home-more { display: block; padding: 8px 14px 12px; border-top: 1px solid var(--line); text-decoration: none; color: var(--muted); }
+.live-tag { color: var(--ok); font-weight: 800; font-size: 14px; }
